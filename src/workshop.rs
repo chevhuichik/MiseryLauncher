@@ -17,9 +17,20 @@ fn rel_str(r: &Path) -> String {
     r.to_string_lossy().replace('\\', "/")
 }
 
-fn newer(src: &Path, dst: &Path) -> bool {
-    let (Ok(a), Ok(b)) = (fs::metadata(src), fs::metadata(dst)) else { return true };
-    a.len() != b.len() || matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if x > y)
+/// size and mtime of the subscribed copy: a change here means the author updated the item
+fn stamp(f: &Path) -> String {
+    let m = fs::metadata(f).ok();
+    let t = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    format!("{}:{}", m.map_or(0, |m| m.len()), t)
+}
+
+/// files of one item as recorded last time: {rel: stamp}; 0.0.3 kept a bare list without stamps
+fn recorded(v: &Value) -> Map<String, Value> {
+    match v {
+        Value::Object(o) => o.clone(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).map(|r| (r.to_string(), Value::Null)).collect(),
+        _ => Map::new(),
+    }
 }
 
 /// Copy every subscribed item into the game, delete files of items that were unsubscribed,
@@ -37,30 +48,33 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
         .unwrap_or_default();
     for item in &items {
         let id = item.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let mut files = vec![];
+        let old = prev.get(&id).map(recorded).unwrap_or_default();
+        let mut files = Map::new();
         for src in walk_files(&item.join("MISERY")) {
             let Ok(rel) = src.strip_prefix(item) else { continue };
             let dst = p.game.join(rel);
-            let user_cfg = dst.is_file() && matches!(dst.extension().and_then(|e| e.to_str()), Some("ini"));
-            // the user's own settings win over the item's defaults
-            if !user_cfg && newer(&src, &dst) {
+            let st = stamp(&src);
+            // copy what is missing or what the author changed since the last sync; local edits of unchanged files stay
+            let changed = old.get(&rel_str(rel)).and_then(|v| v.as_str()).map_or(false, |o| o != st);
+            let user_cfg = matches!(dst.file_name().and_then(|e| e.to_str()), Some("config.ini"));
+            if !dst.is_file() || (changed && !user_cfg) {
                 if let Some(d) = dst.parent() { fs::create_dir_all(d).map_err(e2s)?; }
                 copy2(&src, &dst).map_err(e2s)?;
                 copied += 1;
             }
-            files.push(Value::String(rel_str(rel)));
+            files.insert(rel_str(rel), Value::String(st));
         }
         if let Ok(rd) = fs::read_dir(item.join("MISERY/Binaries/Win64/ue4ss/Mods")) {
             for e in rd.flatten().filter(|e| e.path().join("Scripts").is_dir()) {
                 new_mods.push(e.file_name().to_string_lossy().to_string());
             }
         }
-        now.insert(id, Value::Array(files));
+        now.insert(id, Value::Object(files));
     }
-    let keep: HashSet<&str> = now.values().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(|v| v.as_str()).collect();
+    let keep: HashSet<String> = now.values().flat_map(|v| recorded(v).into_iter().map(|x| x.0)).collect();
     let mut gone_mods = HashSet::new();
-    for f in prev.values().flat_map(|v| v.as_array().cloned().unwrap_or_default()) {
-        let Some(rel) = f.as_str() else { continue };
+    for (rel, _) in prev.values().flat_map(recorded) {
+        let rel = rel.as_str();
         if keep.contains(rel) || rel.contains("..") || !rel.starts_with("MISERY/") { continue }
         let dst = p.game.join(rel);
         if dst.is_file() && fs::remove_file(&dst).is_ok() {

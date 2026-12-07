@@ -786,6 +786,20 @@ fn workshop_sync_copies_and_cleans() {
     assert_eq!(fs::read_to_string(p.mods.join("Snow/config.ini")).unwrap(), "a=user");
     let (order, _) = read_modstxt(&p).unwrap();
     assert_eq!(order, vec!["Old", "Snow"]);
+    // a local edit survives a sync while the item is unchanged; an author update replaces it, defaults included
+    put(&p.mods.join("Snow/Scripts/main.lua"), "local edit");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("Snow/Scripts/main.lua")).unwrap(), "local edit");
+    put(&ws.join("2").join(m).join("Snow/Scripts/main.lua"), "snow v2");
+    put(&ws.join("2").join(m).join("Snow/config.default.ini"), "a=2");
+    put(&p.mods.join("Snow/config.default.ini"), "a=1");
+    put(&ws.join("2").join(m).join("Snow/config.ini"), "a=2");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("Snow/Scripts/main.lua")).unwrap(), "snow v2");
+    assert_eq!(fs::read_to_string(p.mods.join("Snow/config.ini")).unwrap(), "a=user");
+    put(&ws.join("2").join(m).join("Snow/config.default.ini"), "a=33");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("Snow/config.default.ini")).unwrap(), "a=33");
     // unsubscribe Snow: its files and its mods.txt line go, the kit and the user's own mod stay
     fs::remove_dir_all(ws.join("2")).unwrap();
     crate::workshop::sync(&ctx, &p).unwrap();
