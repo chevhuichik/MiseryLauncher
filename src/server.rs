@@ -473,7 +473,9 @@ pub(crate) fn local_origin(o: &str) -> bool {
 fn handle(ctx: &Arc<Ctx>, mut req: Request) {
     let url = req.url().split('?').next().unwrap_or("/").to_string();
     // DNS rebinding: a foreign site resolved to 127.0.0.1 still sends its own name as Host
-    if !local_host(header(&req, "Host").as_deref()) || header(&req, "Origin").filter(|o| !o.is_empty()).map_or(false, |o| !local_origin(&o)) {
+    // and a page of another local server (other port) must not post here: Origin has to be this exact host:port
+    let host = header(&req, "Host");
+    if !local_host(host.as_deref()) || header(&req, "Origin").filter(|o| !o.is_empty()).map_or(false, |o| !local_origin(&o) || Some(&o[7..]) != host.as_deref()) {
         return send_json(req, 403, &json!({"error": "forbidden"}));
     }
     match req.method() {
