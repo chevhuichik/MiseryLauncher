@@ -808,3 +808,12 @@ fn workshop_sync_copies_and_cleans() {
     assert!(p.mods.join("shared/MiseryKit.lua").is_file());
     assert_eq!(read_modstxt(&p).unwrap().0, vec!["Old"]);
 }
+
+#[test]
+fn art_comes_from_disk_when_not_embedded() {
+    let f = fx();
+    put(&f.root.join("appdata/art/img/x.png"), "png");
+    assert_eq!(crate::server::art_file(&f.ctx, "img/x.png").unwrap(), b"png");
+    assert!(crate::server::art_file(&f.ctx, "index.html").is_none());
+    assert!(crate::server::art_file(&f.ctx, "img/missing.png").is_none());
+}

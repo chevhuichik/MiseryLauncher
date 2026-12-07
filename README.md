@@ -32,8 +32,6 @@ Manage UE4SS Lua mods and pak mods, tune their settings, switch between mod sets
   <img src="docs/screenshots/launcher-settings.png" alt="Launcher settings" width="49%">
 </p>
 
-> [!NOTE]
-> The screenshots show the original look, which uses textures from the game. A build from this repository uses flat panels instead. See [UI art](#ui-art).
 
 ## Features
 
@@ -85,9 +83,7 @@ The binary is `target\release\MiseryLauncher.exe`. The `web/` and `ue4ss_base/` 
 
 <a id="ui-art"></a>
 
-The original look uses textures taken from the game and two fonts. They are not in this repository because they are not ours to redistribute. Without them the launcher builds and works with flat panels and system fonts.
-
-If you own the game and want the original look in your own build, put the files into `web/img/` and `web/fonts/` before building. The file names are the ones referenced in `web/index.html`. Both folders are in `.gitignore`.
+The interface uses textures from MISERY (`web/img/`) and two fonts, Capture it and Oldtimer (`web/fonts/`). They belong to their authors and are included only so the launcher matches the game. If you hold rights to any of them and want them removed, open an issue or write in Discord.
 
 </details>
 

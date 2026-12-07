@@ -3,8 +3,3 @@
 *.log
 *.dmp
 !src/fixtures/*.log
-
-# Textures extracted from the game and fonts with unverified licences: not redistributed.
-# The UI falls back to flat panels and system fonts without them (see README).
-/web/img/
-/web/fonts/

@@ -13,6 +13,16 @@ use std::thread;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 pub static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/web");
+/// Game textures and fonts are not in the public build: they come from <settings folder>/art
+/// or from the MiseryKit Workshop item (launcher_art folder, which the sync never copies into the game).
+pub const KIT_ITEM: &str = "3852381147";
+pub(crate) fn art_file(ctx: &Ctx, rel: &str) -> Option<Vec<u8>> {
+    if !(rel.starts_with("img/") || rel.starts_with("fonts/")) { return None }
+    let mut dirs = vec![];
+    if let Some(d) = ctx.cfg_path.parent() { dirs.push(d.join("art")); }
+    if let Some(w) = ctx.paths().as_ref().and_then(crate::workshop::content_dir) { dirs.push(w.join(KIT_ITEM).join("launcher_art")); }
+    dirs.iter().find_map(|d| std::fs::read(d.join(rel)).ok())
+}
 pub static UE4SS_BASE: Dir = include_dir!("$CARGO_MANIFEST_DIR/ue4ss_base");
 
 fn key_err(k: &str) -> String {
@@ -496,8 +506,11 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
             }
             let rel = url.trim_start_matches('/');
             let rel = if rel.is_empty() { "index.html" } else { rel };
-            match WEB.get_file(rel).filter(|_| !rel.split('/').any(|s| s == ".." || s.is_empty())) {
-                Some(f) => send(req, 200, f.contents().to_vec(), ctype(rel)),
+            if rel.split('/').any(|s| s == ".." || s.is_empty() || s.contains('\\') || s.contains(':')) {
+                return send_json(req, 404, &json!({"error": "not found"}));
+            }
+            match WEB.get_file(rel).map(|f| f.contents().to_vec()).or_else(|| art_file(ctx, rel)) {
+                Some(b) => send(req, 200, b, ctype(rel)),
                 None => send_json(req, 404, &json!({"error": "not found"})),
             }
         }
