@@ -748,3 +748,49 @@ fn local_host_only() {
 fn lua_values_cannot_inject_code() {
     assert_eq!(lua_escape("a\"b\\c\nd"), r#"a\"b\\c\nd"#);
 }
+
+#[test]
+fn workshop_sync_copies_and_cleans() {
+    let t = tempfile::tempdir().unwrap();
+    let game = t.path().join("steamapps/common/MISERY");
+    let p = Paths::new(&game, &t.path().join("local"));
+    let ws = t.path().join("steamapps/workshop/content/2119830");
+    let m = "MISERY/Binaries/Win64/ue4ss/Mods/";
+    put(&p.modstxt, "Old : 1\n");
+    put(&p.mods.join("Old/Scripts/main.lua"), "old");
+    put(&ws.join("1").join(m).join("shared/MiseryKit.lua"), "kit");
+    put(&ws.join("2").join(m).join("Snow/Scripts/main.lua"), "snow");
+    put(&ws.join("2").join(m).join("Snow/config.ini"), "a=1");
+    put(&ws.join("2/MISERY/Content/Paks/z_Snow_P.pak"), "pak");
+    put(&p.mods.join("Snow/config.ini"), "a=user");
+    let cfg = t.path().join("s.json");
+    put(&cfg, "{}");
+    let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r2 = running.clone();
+    let hooks = Hooks {
+        rename: Box::new(|a, b| fs::rename(a, b)),
+        launch: Box::new(|| Ok(())),
+        proc: Box::new(|| Proc::None),
+        running: Box::new(move || r2.load(Ordering::SeqCst)),
+        kill: Box::new(|| {}),
+        judge: Box::new(|_, _, _| Judge { crash: false, errors: vec![] }),
+    };
+    let ctx = Ctx::new(cfg, t.path().join("local"), hooks);
+    running.store(true, Ordering::SeqCst);
+    assert!(crate::workshop::sync(&ctx, &p).is_err());
+    assert!(!p.paks.join("z_Snow_P.pak").exists());
+    running.store(false, Ordering::SeqCst);
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("shared/MiseryKit.lua")).unwrap(), "kit");
+    assert!(p.paks.join("z_Snow_P.pak").is_file());
+    assert_eq!(fs::read_to_string(p.mods.join("Snow/config.ini")).unwrap(), "a=user");
+    let (order, _) = read_modstxt(&p).unwrap();
+    assert_eq!(order, vec!["Old", "Snow"]);
+    // unsubscribe Snow: its files and its mods.txt line go, the kit and the user's own mod stay
+    fs::remove_dir_all(ws.join("2")).unwrap();
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert!(!p.paks.join("z_Snow_P.pak").exists());
+    assert!(!p.mods.join("Snow/Scripts/main.lua").exists());
+    assert!(p.mods.join("shared/MiseryKit.lua").is_file());
+    assert_eq!(read_modstxt(&p).unwrap().0, vec!["Old"]);
+}

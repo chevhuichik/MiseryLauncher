@@ -64,6 +64,9 @@ fn main() {
         thread::spawn(move || diag::watcher(c));
     }
     misery_launcher::update::cleanup();
+    if let Some(p) = ctx.paths() {
+        let _ = misery_launcher::workshop::sync(&ctx, &p); // pick up new subscriptions before the user starts the game
+    }
     if server::auto_check(&ctx) {
         thread::spawn(|| { let _ = misery_launcher::update::check(); }); // errors stay silent at launch
     }

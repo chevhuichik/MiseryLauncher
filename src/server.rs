@@ -265,7 +265,11 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             write_modstxt(p, &order, &state)?;
         }
         "/api/pak" => toggle_pak(p, &q.s("dir")?, &q.s("name")?, q.on("on")?)?,
-        "/api/launch" => (ctx.hooks.launch)()?,
+        "/api/launch" => {
+            let _ = crate::workshop::sync(ctx, p); // a failed copy must not block the game
+            (ctx.hooks.launch)()?
+        }
+        "/api/workshop/sync" => return Ok(Some(crate::workshop::sync(ctx, p)?)),
         "/api/open" => {
             let what = q.s("what")?;
             let t = if what != "config" {

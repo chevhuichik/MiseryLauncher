@@ -8,6 +8,7 @@ pub mod server;
 pub mod share;
 pub mod update;
 pub mod util;
+pub mod workshop;
 
 #[cfg(test)]
 mod tests;
