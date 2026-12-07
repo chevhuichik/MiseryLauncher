@@ -817,3 +817,18 @@ fn art_comes_from_disk_when_not_embedded() {
     assert!(crate::server::art_file(&f.ctx, "index.html").is_none());
     assert!(crate::server::art_file(&f.ctx, "img/missing.png").is_none());
 }
+
+#[test]
+fn diyagi_fork_is_swapped_back() {
+    let f = fx();
+    put(&f.p.win64.join("override.txt"), "workshop path");
+    put(&f.p.win64.join("dwmapi.dll"), "fork dll");
+    put(&f.p.win64.join("UE4SS-settings.ini"), "fork ini");
+    assert!(diyagi_fork(&f.p));
+    remove_fork(&f.p, &crate::server::UE4SS_BASE).unwrap();
+    assert!(!diyagi_fork(&f.p));
+    assert_eq!(fs::read_to_string(f.p.win64.join("override.txt.diyagi_off")).unwrap(), "workshop path");
+    assert_eq!(fs::read_to_string(f.p.win64.join("dwmapi.dll.diyagi_off")).unwrap(), "fork dll");
+    assert_ne!(fs::read(f.p.win64.join("dwmapi.dll")).unwrap(), b"fork dll");
+    assert!(!f.p.win64.join("UE4SS-settings.ini").exists());
+}

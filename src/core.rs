@@ -874,6 +874,25 @@ pub fn install_ue4ss(p: &Paths, base: &include_dir::Dir) -> R<()> {
     walk(base, p)
 }
 
+/// Diyagi's Workshop UE4SS fork: its dwmapi.dll boots UE4SS from the Workshop and reads mods from there,
+/// so mods the launcher puts in ue4ss/Mods are not loaded. It leaves override.txt next to the game exe.
+pub fn diyagi_fork(p: &Paths) -> bool {
+    p.win64.join("override.txt").is_file()
+}
+
+/// back to the bundled UE4SS: the fork's files are renamed (*.diyagi_off), nothing is deleted
+pub fn remove_fork(p: &Paths, base: &include_dir::Dir) -> R<()> {
+    for n in ["override.txt", "dwmapi.dll", "UE4SS-settings.ini"] {
+        let f = p.win64.join(n);
+        if f.is_file() {
+            let off = p.win64.join(format!("{}.diyagi_off", n));
+            let _ = fs::remove_file(&off);
+            fs::rename(&f, &off).map_err(e2s)?;
+        }
+    }
+    install_ue4ss(p, base)
+}
+
 // ---------- any mod's settings file: ini (with or without "; @" hints), lua "Key = value" lines, flat json ----------
 const CFG_NAMES: [&str; 8] = ["config.ini", "settings.ini", "options.ini", "config.lua", "settings.lua", "options.lua", "config.json", "settings.json"];
 

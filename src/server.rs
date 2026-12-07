@@ -61,7 +61,7 @@ pub fn state(ctx: &Ctx, p: &Paths) -> R<Value> {
     Ok(json!({"paths": p.json(), "mods": mod_list(p)?, "log": analyze(ctx, p), "crashes": crashes(p), "paks": paks(p).iter().map(Pak::json).collect::<Vec<_>>(),
               "running": ctx.game_running(), "profiles": profs, "bisect": bisect_state(ctx), "auto": auto,
               "runs": runs, "journal": jr, "suspects": suspects(ctx), "builds": builds_json(p), "vanilla": is_vanilla(p),
-              "ue4ss": p.win64.join("dwmapi.dll").is_file(), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "lang": crate::i18n::code(), "langSet": crate::i18n::setting()}))
+              "ue4ss": p.win64.join("dwmapi.dll").is_file(), "fork": diyagi_fork(p), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "lang": crate::i18n::code(), "langSet": crate::i18n::setting()}))
 }
 
 pub fn auto_check(ctx: &Ctx) -> bool {
@@ -120,6 +120,7 @@ fn describe(url: &str, a: &Value) -> Option<String> {
         "/api/build/delete" => tr!("Удалена сборка «{}»", "Build \"{}\" deleted", s("name")),
         "/api/vanilla" => tr!("Чистая игра {}", "Clean game {}", if a.get("on").map(truthy).unwrap_or(false) { tr!("включена", "on") } else { tr!("выключена", "off") }),
         "/api/ue4ss" => tr!("Установлен UE4SS", "UE4SS installed").into(),
+        "/api/ue4ss/unfork" => tr!("UE4SS от Diyagi заменён обычным", "Diyagi's UE4SS replaced with the regular one").into(),
         "/api/config/set" => tr!("Изменены настройки {}", "Settings changed: {}", s("name")),
         "/api/config/reset" => tr!("Настройки {} сброшены к заводским", "Settings of {} reset to defaults", s("name")),
         "/api/auto/start" => tr!("Запущен автопоиск виновника", "Auto search started").into(),
@@ -405,6 +406,12 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
                 return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into()));
             }
             install_ue4ss(p, &UE4SS_BASE)?;
+        }
+        "/api/ue4ss/unfork" => {
+            if ctx.game_running() {
+                return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into()));
+            }
+            remove_fork(p, &UE4SS_BASE)?;
         }
         "/api/install/undo" => {
             if ctx.game_running() {
