@@ -78,6 +78,9 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     }
     let prev: Map<String, Value> = ctx.load_cfg().get("workshop").and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let mut now = Map::new();
+    // the record above is per item; this one is per build: what each build's copy was last synced from
+    let build = crate::builds::active_build(p);
+    let wb: Map<String, Value> = ctx.load_cfg().get("workshop_b").and_then(|v| v.get(&build)).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let (mut copied, mut removed, mut new_mods) = (0, 0, vec![]);
     let mut updated = std::collections::BTreeSet::new();
     let root = content_dir(p);
@@ -100,7 +103,8 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
             // copy what is missing or what the author changed since the last sync; local edits of unchanged files stay
             // a file this item never installed before (first subscribe) replaces what was there: an older copy from a zip
             // (friend: old shared/MiseryKit.lua kept, new MiseryMenu crashed on every click). 0.0.3 records (no stamp) stay as they were
-            let changed = match old.get(&rel_str(rel)) { None => true, Some(v) => v.as_str().map_or(false, |o| o != st) };
+            let changed = match old.get(&rel_str(rel)) { None => true, Some(v) => v.as_str().map_or(false, |o| o != st) }
+                || wb.get(&rel_str(rel)).and_then(|v| v.as_str()).map_or(false, |o| o != st); // this build holds an older copy
             let user_cfg = matches!(dst.file_name().and_then(|e| e.to_str()), Some("config.ini"));
             if !dst.is_file() || (changed && !user_cfg) {
                 if let Some(d) = dst.parent() { fs::create_dir_all(d).map_err(e2s)?; }
@@ -122,9 +126,10 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     }
     let keep: HashSet<String> = now.values().flat_map(|v| recorded(v).into_iter().map(|x| x.0)).collect();
     let mut gone_mods = HashSet::new();
-    for (rel, _) in prev.values().flat_map(recorded) {
+    let mut seen = HashSet::new();
+    for (rel, _) in prev.values().flat_map(recorded).chain(wb.clone()) {
         let rel = rel.as_str();
-        if keep.contains(rel) || rel.contains("..") || !rel.starts_with("MISERY/") { continue }
+        if !seen.insert(rel.to_string()) || keep.contains(rel) || rel.contains("..") || !rel.starts_with("MISERY/") { continue }
         let dst = live_or_off(p.game.join(rel));
         let pre = pre_path(&dst);
         if pre.is_file() {
@@ -153,7 +158,13 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     if (order.clone(), state.clone()) != before {
         write_modstxt(p, &order, &state)?;
     }
-    ctx.cfg_edit(|c| { c.insert("workshop".into(), Value::Object(now)); Ok(()) })?;
+    let this: Map<String, Value> = now.values().flat_map(recorded).collect();
+    ctx.cfg_edit(|c| {
+        let e = c.entry("workshop_b").or_insert_with(|| json!({}));
+        if let Value::Object(o) = e { o.insert(build, Value::Object(this)); }
+        c.insert("workshop".into(), Value::Object(now));
+        Ok(())
+    })?;
     if !updated.is_empty() {
         if let Ok(mut u) = UPDATED.lock() { u.0 += 1; u.1 = updated.iter().cloned().collect(); }
     }
@@ -194,6 +205,17 @@ pub fn sync_if_changed(ctx: &Ctx, p: &Paths) -> Option<Value> {
     Some(r)
 }
 
+/// dir/name, or dir/name.2, .3 ... when that is taken (two deletes in the same second share a trash folder)
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let mut t = dir.join(name);
+    let mut i = 1;
+    while t.exists() {
+        i += 1;
+        t = dir.join(format!("{}.{}", name, i));
+    }
+    t
+}
+
 /// Delete a mod from the launcher: it goes to MiseryBuilds/_trash/<time>/ (nothing is lost) and leaves mods.txt.
 /// A Workshop mod is refused: Steam would bring it back, the user has to unsubscribe.
 pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<String> {
@@ -222,7 +244,7 @@ pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<
         }
         let to = trash.join("Paks").join(dir);
         fs::create_dir_all(&to).map_err(e2s)?;
-        for f in files { fs::rename(&f, to.join(f.file_name().unwrap_or_default())).map_err(e2s)?; }
+        for f in files { fs::rename(&f, free_name(&to, &f.file_name().unwrap_or_default().to_string_lossy())).map_err(e2s)?; }
     } else {
         let src = p.mods.join(name);
         if !src.is_dir() { return Err(tr!("Мод не найден", "Mod not found").into()) }
@@ -232,7 +254,7 @@ pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<
         }
         let to = trash.join("Mods");
         fs::create_dir_all(&to).map_err(e2s)?;
-        fs::rename(&src, to.join(name)).map_err(e2s)?;
+        fs::rename(&src, free_name(&to, name)).map_err(e2s)?;
         let (mut order, mut state) = read_modstxt(p)?;
         if state.shift_remove(name).is_some() || order.contains(&name.to_string()) {
             order.retain(|x| x != name);

@@ -407,8 +407,8 @@ fn api_basics() {
     let (c, _) = crate::server::post(&ctx, "/api/toggle", &json!({"name": "ModA", "on": true}));
     assert_eq!(c, 200);
     let (c, _) = crate::server::post(&ctx, "/api/profile/load", &json!({"name": "p1"}));
-    assert_eq!(c, 200);
-    assert_eq!(read_modstxt(&p).unwrap().1["ModA"], false);
+    assert_eq!(c, 409); // guarded while the game runs
+    assert_eq!(read_modstxt(&p).unwrap().1["ModA"], true);
     let (c, v) = crate::server::post(&ctx, "/api/config/get", &json!({"name": "ModA"}));
     assert_eq!((c, v["file"].as_str()), (200, Some("ModA\\config.ini")));
 }
@@ -1057,4 +1057,956 @@ fn runtime_lua_errors_go_to_the_mod_in_the_script_path() {
     let n = |m: &str| a["mods"][m]["errors"].as_array().map(|e| e.len()).unwrap_or(0);
     assert_eq!((n("ModA"), n("ModB"), n("ModC")), (1, 1, 0), "{}", a["mods"]);
     assert!(a["logStart"].as_f64().is_some());
+}
+
+// ================================================================================================
+// Randomized stress test: long random sequences of user events on a fake game folder (tempdir).
+// Drives the same entry point the UI uses (server::post), so the route guards are covered too.
+// STRESS_LONG=1 runs 200 seeds x 1000 steps; STRESS_SEED=<n> replays one seed.
+// ================================================================================================
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+struct SRng(u64);
+impl SRng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x >> 11
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+    fn pct(&mut self, p: u64) -> bool {
+        self.next() % 100 < p
+    }
+    fn pick<T: Clone>(&mut self, v: &[T]) -> Option<T> {
+        if v.is_empty() {
+            None
+        } else {
+            Some(v[self.below(v.len())].clone())
+        }
+    }
+}
+
+const S_B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/// same encoding as share.rs (its encoder is private)
+fn s_enc(d: &[u8]) -> String {
+    let mut o = String::new();
+    for c in d.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            o.push(if i <= c.len() { S_B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    o
+}
+
+type STrace = Arc<Mutex<Vec<String>>>;
+type SStats = BTreeMap<String, (u32, u32)>;
+
+struct SW {
+    _t: TempDir,
+    root: std::path::PathBuf,
+    p: Paths,
+    ctx: Arc<Ctx>,
+    running: Arc<AtomicBool>,
+    rng: SRng,
+    n: u64,
+    seed: u64,
+    trace: STrace,
+    stats: SStats,
+    /// every hand-made token ever written -> where it was made; each must stay somewhere under the game folder
+    seen: BTreeMap<String, String>,
+    codes: Vec<String>,
+    before: Option<BTreeMap<String, bool>>,
+    taint: bool,
+    acf_subs: Option<BTreeSet<u32>>,
+    unguarded: BTreeSet<String>,
+    notes: BTreeMap<String, u32>,
+    collide: bool,
+    /// a build switch happened: stale Workshop copies inside a stored build are a known finding (see assert_synced)
+    switched: bool,
+    /// the Nth rename of a build switch fails (0 = off): crash-consistency on random states
+    fail: Arc<AtomicUsize>,
+    /// the file scans (tmp, tokens, .off twins) run every third check to keep the run short; 0 forces one
+    tick: usize,
+}
+
+const WS_IDS: [u32; 4] = [11, 12, 13, 14];
+
+impl SW {
+    fn new(seed: u64, trace: STrace) -> SW {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().to_path_buf();
+        // game = <lib>/steamapps/common/MISERY so that the Workshop folder is inside the tempdir too
+        let game = root.join("steamapps/common/MISERY");
+        let local = root.join("local");
+        let p = Paths::new(&game, &local);
+        let cfg = root.join("appdata/settings.json");
+        put(&cfg, &json!({"game": path_str(&game)}).to_string());
+        let running = Arc::new(AtomicBool::new(false));
+        let r2 = running.clone();
+        let fail = Arc::new(AtomicUsize::new(0));
+        let f2 = fail.clone();
+        let hooks = Hooks {
+            rename: Box::new(move |a, b| {
+                let k = f2.load(Ordering::SeqCst);
+                if k > 0 {
+                    f2.store(k - 1, Ordering::SeqCst);
+                    if k == 1 {
+                        return Err(std::io::Error::other("injected failure"));
+                    }
+                }
+                fs::rename(a, b)
+            }),
+            launch: Box::new(|| panic!("stress test must never launch the game")),
+            proc: Box::new(|| Proc::None),
+            running: Box::new(move || r2.load(Ordering::SeqCst)),
+            kill: Box::new(|| {}),
+            judge: Box::new(|_, _, _| Judge { crash: false, errors: vec![] }),
+        };
+        let mut ctx = Ctx::new(cfg, local.clone(), hooks);
+        ctx.tick = Duration::from_millis(1);
+        ctx.pause = Duration::from_millis(1);
+        let mut w = SW {
+            _t: t,
+            root,
+            p,
+            ctx: Arc::new(ctx),
+            running,
+            rng: SRng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            n: 0,
+            seed,
+            trace,
+            stats: SStats::new(),
+            seen: BTreeMap::new(),
+            codes: vec![],
+            before: None,
+            taint: false,
+            acf_subs: None,
+            unguarded: BTreeSet::new(),
+            notes: BTreeMap::new(),
+            collide: seed % 3 == 0,
+            switched: false,
+            fail: fail.clone(),
+            tick: 0,
+        };
+        for _ in 0..3 {
+            w.rng.next();
+        }
+        put(&w.p.modstxt, "BPModLoaderMod : 1\nModdingFramework : 1\nLiveLua : 0\nModA : 1\nModB : 1\nModC : 1\nModE : 0\n");
+        for m in ["BPModLoaderMod", "ModdingFramework", "LiveLua"] {
+            put(&w.p.mods.join(m).join("Scripts/main.lua"), "-- system");
+        }
+        put(&w.p.mods.join("shared/lib.lua"), "-- lib");
+        for m in ["ModA", "ModB", "ModC", "ModE"] {
+            w.lua_files(m);
+        }
+        put(&w.p.mods.join("ModE/enabled.txt"), ""); // started by enabled.txt although mods.txt says 0
+        put(&w.p.win64.join("dwmapi.dll"), "dll");
+        put(&w.p.paks.join("MISERY-Windows.pak"), "game");
+        put(&w.p.paks.join("global.utoc"), "game");
+        w.pak_files(".", "Alpha_P", false, true);
+        w.pak_files("~mods", "Beta_P", false, false);
+        w.pak_files("~mods", "Off_P", true, false);
+        w.pak_files("LogicMods", "Gamma_P", false, true);
+        put(&local.join("MISERY/Saved/SaveGames/slot1.sav"), "save");
+        w
+    }
+
+    fn tok(&mut self, what: &str) -> String {
+        self.n += 1;
+        let t = format!("H{}:", self.n);
+        self.seen.insert(t.clone(), what.to_string());
+        t
+    }
+
+    fn lua_files(&mut self, name: &str) {
+        let t = self.tok(&format!("lua {}", name));
+        put(&self.p.mods.join(name).join("Scripts/main.lua"), &t);
+    }
+
+    fn pak_files(&mut self, dir: &str, name: &str, off: bool, comps: bool) {
+        let sfx = if off { ".off" } else { "" };
+        let exts: &[&str] = if comps { &["pak", "ucas", "utoc", "sig"] } else { &["pak"] };
+        for e in exts {
+            let t = self.tok(&format!("pak {}/{}.{}", dir, name, e));
+            put(&self.p.paks.join(dir).join(format!("{}.{}{}", name, e, sfx)), &t);
+        }
+    }
+
+    fn log(&self, s: String) {
+        lk(&self.trace).push(format!("[{}] {}", self.stats.values().map(|x| x.0 + x.1).sum::<u32>(), s));
+    }
+
+    fn snap(&self) -> Vec<String> {
+        let mut v = vec![];
+        tree(&self.root.join("steamapps"), &mut v, &self.root);
+        tree(&self.root.join("local"), &mut v, &self.root);
+        v
+    }
+
+    /// every token (file content "H<n>:") below the game folder, whatever the file is called
+    fn scan(&self, base: &Path) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for f in walk_files(base) {
+            if f.to_string_lossy().contains("_saves") {
+                continue;
+            }
+            if let Ok(s) = fs::read_to_string(&f) {
+                if s.len() < 32 && s.starts_with('H') && s.ends_with(':') {
+                    out.insert(s);
+                }
+            }
+        }
+        out
+    }
+
+    fn on_map(&self) -> BTreeMap<String, bool> {
+        let mut m = BTreeMap::new();
+        for x in mod_list(&self.p).unwrap() {
+            let n = x["name"].as_str().unwrap().to_string();
+            if x["kind"] == "pak" {
+                m.insert(format!("pak:{}|{}", x["dir"].as_str().unwrap(), n), x["on"] == true);
+            } else {
+                m.insert(format!("lua:{}", n), x["on"] == true);
+            }
+        }
+        m
+    }
+
+    fn bis_active(&self) -> bool {
+        truthy(&bisect_state(&self.ctx))
+    }
+
+    /// one API call as the UI makes it, with the checks that hold for every call
+    fn call(&mut self, name: &str, url: &str, body: Value) -> (u16, Value) {
+        let game = self.ctx.load_cfg().get("game").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        assert_eq!(game, path_str(&self.p.game), "settings.json no longer points at the fake game");
+        let running = self.running.load(Ordering::SeqCst);
+        let apply = body.get("apply").map(truthy).unwrap_or(false);
+        let guarded = matches!(url, "/api/build/create" | "/api/build/switch" | "/api/build/delete" | "/api/vanilla" | "/api/mod/delete" | "/api/workshop/sync" | "/api/profile/load")
+            || (url == "/api/share/import" && apply);
+        let atomic = matches!(url, "/api/build/create" | "/api/build/switch" | "/api/build/delete" | "/api/build/take" | "/api/mod/delete" | "/api/workshop/sync")
+            || (url == "/api/share/import" && !apply);
+        let was_bis = self.bis_active();
+        let snap_before = if guarded || atomic { Some(self.snap()) } else { None };
+        if was_bis && matches!(url, "/api/toggle" | "/api/pak" | "/api/profile/load" | "/api/vanilla") || (was_bis && url == "/api/share/import" && apply) {
+            self.taint = true;
+        }
+        let (c, v) = crate::server::post(&self.ctx, url, &body);
+        let shown = chars_prefix(&body.to_string(), 90);
+        self.log(format!("{} {} {} -> {} {}", name, url, shown, c, if c == 200 { String::new() } else { chars_prefix(&v.to_string(), 80) }));
+        let e = self.stats.entry(name.to_string()).or_insert((0, 0));
+        if c == 200 { e.0 += 1 } else { e.1 += 1 }
+        assert!(matches!(c, 200 | 409 | 500), "{}: unexpected status {} {}", url, c, v);
+        if c != 200 {
+            let msg = v["error"].as_str().unwrap_or("");
+            assert!(!msg.is_empty(), "{}: error without a message: {}", url, v);
+            assert!(!msg.contains("panicked"), "{}: {}", url, msg);
+        }
+        if running && guarded {
+            assert_ne!(c, 200, "{} was allowed while the game is running", url);
+        }
+        if running && c == 200 && matches!(url, "/api/toggle" | "/api/pak" | "/api/profile/load" | "/api/bisect/start" | "/api/build/take" | "/api/move") {
+            self.unguarded.insert(url.to_string());
+        }
+        if c != 200 {
+            if let Some(b) = snap_before {
+                let now = self.snap();
+                // empty MiseryBuilds / _trash folders left behind by a refused call are cosmetic, anything else is not
+                let d: Vec<&String> = b.iter().filter(|l| !now.contains(l)).chain(now.iter().filter(|l| !b.contains(l))).filter(|l| !(l.starts_with("D ") && (l.ends_with("MiseryBuilds") || l.contains("_trash")))).collect();
+                assert!(d.is_empty(), "{} failed with {} but changed the tree: {:?}", url, v, d);
+            }
+        }
+        (c, v)
+    }
+
+    fn names<'a>(&self, ml: &'a [Value], kind: &str) -> Vec<&'a Value> {
+        ml.iter().filter(|m| m["kind"] == kind).collect()
+    }
+
+    // ------------------------------------------------------------------------------ events
+    fn step(&mut self) {
+        // states that block most other events are left again fairly soon, otherwise the run is mostly refusals
+        let bis = bisect_state(&self.ctx);
+        let ev = if self.running.load(Ordering::SeqCst) && self.rng.pct(25) {
+            91
+        } else if is_vanilla(&self.p) && self.rng.pct(15) {
+            94
+        } else if truthy(&bis) && !bis["done"].is_null() && self.rng.pct(30) {
+            89
+        } else {
+            self.rng.below(100)
+        };
+        let ml = mod_list(&self.p).unwrap();
+        match ev {
+            0..=11 => {
+                let c: Vec<String> = self.names(&ml, "lua").iter().filter(|m| m["system"] == false).map(|m| m["name"].as_str().unwrap().to_string()).collect();
+                let Some(n) = self.rng.pick(&c) else { return };
+                let on = self.rng.pct(50);
+                let (code, _) = self.call("toggle", "/api/toggle", json!({"name": n, "on": on}));
+                if code == 200 {
+                    let now = mod_list(&self.p).unwrap();
+                    let m = now.iter().find(|m| m["name"] == n.as_str() && m["kind"] == "lua").unwrap();
+                    assert_eq!(m["on"] == true, on, "toggle {} -> {} did not stick", n, on);
+                }
+            }
+            12..=19 => {
+                let c: Vec<Value> = self.names(&ml, "pak").into_iter().cloned().collect();
+                let Some(k) = self.rng.pick(&c) else { return };
+                let on = self.rng.pct(50);
+                let (code, _) = self.call("pak", "/api/pak", json!({"dir": k["dir"], "name": k["name"], "on": on}));
+                if code == 200 {
+                    let now = paks(&self.p);
+                    let x = now.iter().find(|x| k["name"] == x.name.as_str() && k["dir"] == x.dir.as_str()).unwrap();
+                    assert_eq!(x.on, on, "pak toggle did not stick");
+                }
+            }
+            20..=23 => {
+                let n = format!("pr{}", self.rng.below(3));
+                self.call("profile_save", "/api/profile/save", json!({"name": n}));
+            }
+            24..=28 => {
+                let n = if self.rng.pct(10) { "nope".to_string() } else { format!("pr{}", self.rng.below(3)) };
+                let known = self.ctx.load_cfg().get("profiles").and_then(|p| p.get(&n)).is_some();
+                let (c, _) = self.call("profile_load", "/api/profile/load", json!({"name": n}));
+                assert_eq!(c == 200, known && !self.running.load(Ordering::SeqCst), "profile {} known={} but status {}", n, known, c);
+                if c == 200 {
+                    self.assert_applied(&self.ctx.load_cfg()["profiles"][&n].as_str().unwrap_or("").to_string());
+                }
+            }
+            29..=30 => {
+                let n = format!("pr{}", self.rng.below(3));
+                self.call("profile_delete", "/api/profile/delete", json!({"name": n}));
+                assert!(self.ctx.load_cfg().get("profiles").and_then(|p| p.get(&n)).is_none());
+            }
+            31..=34 => {
+                let (c, v) = self.call("export", "/api/share/export", json!({}));
+                if c == 200 {
+                    let code = v["code"].as_str().unwrap().to_string();
+                    assert!(!code.contains("LiveLua"), "LiveLua travels in a code");
+                    self.codes.push(code);
+                }
+            }
+            35..=42 => self.import_event(),
+            43..=47 => {
+                let long = "L".repeat(300);
+                let raw = ["B0", "B1", "B2", "B3", "B0", "B1", "main", "Main", "", "..", "_x", "a/b", " x. ", "CON", "nul", "COM1", "Alt.", "\u{436}\u{436}", long.as_str()];
+                let name = raw[self.rng.below(raw.len())];
+                let base = if self.rng.pct(50) { "copy" } else { "clean" };
+                let (c, _) = self.call("build_create", "/api/build/create", json!({"name": name, "base": base}));
+                if c == 200 {
+                    let cleaned: String = name.chars().filter(|c| !"<>:\"/\\|?*".contains(*c)).collect();
+                    let cleaned = cleaned.trim_matches(|c| c == ' ' || c == '.').to_string();
+                    assert!(builds(&self.p).1.iter().any(|b| *b == cleaned), "created build {:?} is not listed", cleaned);
+                }
+            }
+            48..=53 => {
+                let l = builds(&self.p).1;
+                let name = if self.rng.pct(8) { "ghost".to_string() } else { self.rng.pick(&l).unwrap() };
+                let inject = self.rng.pct(20);
+                if inject {
+                    let k = 1 + self.rng.below(14);
+                    self.fail.store(k, Ordering::SeqCst);
+                }
+                let (c, v) = self.call(if inject { "build_switch_fail" } else { "build_switch" }, "/api/build/switch", json!({"name": name}));
+                let armed = self.fail.swap(0, Ordering::SeqCst);
+                if inject && c == 500 && armed == 0 {
+                    assert!(v["error"].as_str().unwrap().contains("injected"), "{}", v);
+                }
+                if c == 200 {
+                    assert_eq!(active_build(&self.p), name);
+                    self.switched = true;
+                }
+            }
+            54..=56 => self.build_delete_event(),
+            57..=59 => {
+                let bj = builds_json(&self.p);
+                let cands: Vec<(String, String)> = bj["take"].as_object().unwrap().iter().flat_map(|(b, v)| v.as_array().unwrap().iter().map(|n| (b.clone(), n.as_str().unwrap().to_string()))).collect();
+                let (b, n) = if self.rng.pct(10) { ("ghost".into(), "x".into()) } else { match self.rng.pick(&cands) { Some(x) => x, None => return } };
+                let (c, _) = self.call("build_take", "/api/build/take", json!({"build": b, "name": n}));
+                if c == 200 {
+                    assert!(self.p.mods.join(&n).is_dir());
+                    assert_eq!(read_modstxt(&self.p).unwrap().1.get(&n), Some(&true));
+                }
+            }
+            60..=64 => {
+                let c: Vec<Value> = ml.iter().filter(|m| m["name"] != "shared").cloned().collect();
+                let (kind, dir, name) = if self.rng.pct(12) {
+                    let bogus = ["BPModLoaderMod", "LiveLua", "..", "a/b", "", ".hid", "nope", "shared"];
+                    ("lua".to_string(), String::new(), bogus[self.rng.below(bogus.len())].to_string())
+                } else {
+                    match self.rng.pick(&c) {
+                        Some(m) => (m["kind"].as_str().unwrap().to_string(), m["dir"].as_str().unwrap_or("").to_string(), m["name"].as_str().unwrap().to_string()),
+                        None => return,
+                    }
+                };
+                let (code, v) = self.call("mod_delete", "/api/mod/delete", json!({"kind": kind, "dir": dir, "name": name}));
+                if code == 200 {
+                    let trash = std::path::PathBuf::from(v["trash"].as_str().unwrap());
+                    if kind == "pak" {
+                        assert!(trash.join("Paks").join(&dir).join(format!("{}.pak", name)).is_file() || trash.join("Paks").join(&dir).join(format!("{}.pak.off", name)).is_file(), "trashed pak {} is not in {:?}", name, trash);
+                    } else {
+                        assert!(trash.join("Mods").join(&name).is_dir(), "trashed mod {} is not in {:?}", name, trash);
+                        assert!(!self.p.mods.join(&name).exists());
+                        assert!(!read_modstxt(&self.p).unwrap().1.contains_key(&name), "deleted mod {} is still in mods.txt", name);
+                    }
+                }
+            }
+            65..=69 => self.ws_add(),
+            70..=71 => {
+                let id = WS_IDS[self.rng.below(4)];
+                let d = crate::workshop::content_dir(&self.p).unwrap().join(id.to_string());
+                let _ = fs::remove_dir_all(&d);
+                self.log(format!("ws remove item {}", id));
+            }
+            72..=73 => {
+                let subs: BTreeSet<u32> = [11u32, 12, 13, 14, 15].into_iter().filter(|_| self.rng.pct(60)).collect();
+                let mut t = String::from("\"AppWorkshop\"\n{\n\t\"WorkshopItemDetails\"\n\t{\n");
+                for id in [11u32, 12, 13, 14, 15] {
+                    let by = if subs.contains(&id) { "42" } else { "0" };
+                    t.push_str(&format!("\t\t\"{}\"\n\t\t{{\n\t\t\t\"subscribedby\"\t\t\"{}\"\n\t\t}}\n", id, by));
+                }
+                t.push_str("\t}\n}\n");
+                put(&self.acf(), &t);
+                self.acf_subs = Some(subs);
+                self.log("ws acf written".into());
+            }
+            74 => {
+                let _ = fs::remove_file(self.acf());
+                self.acf_subs = None;
+                self.log("ws acf removed".into());
+            }
+            75..=78 => {
+                let (c, _) = self.call("ws_sync", "/api/workshop/sync", json!({}));
+                if c == 200 {
+                    self.assert_synced();
+                }
+            }
+            79..=82 => {
+                if !self.bis_active() {
+                    let snap = self.on_map();
+                    let (c, _) = self.call("bisect_start", "/api/bisect/start", json!({}));
+                    if c == 200 {
+                        self.before = Some(snap);
+                        self.taint = false;
+                    }
+                }
+            }
+            83..=88 => {
+                let st = bisect_state(&self.ctx);
+                if truthy(&st) && st["done"].is_null() {
+                    let w = self.rng.pct(50);
+                    self.call("bisect_answer", "/api/bisect/answer", json!({"works": w}));
+                }
+            }
+            89..=90 => {
+                if self.bis_active() {
+                    self.call("bisect_stop", "/api/bisect/stop", json!({}));
+                    assert!(bisect_state(&self.ctx).is_null());
+                }
+            }
+            91..=93 => {
+                let r = !self.running.load(Ordering::SeqCst);
+                self.running.store(r, Ordering::SeqCst);
+                self.log(format!("game running = {}", r));
+            }
+            94..=95 => {
+                let on = self.rng.pct(50);
+                let was = is_vanilla(&self.p);
+                let (c, _) = self.call("vanilla", "/api/vanilla", json!({"on": on}));
+                if c == 200 {
+                    assert_eq!(is_vanilla(&self.p), on, "vanilla {} (was {}) did not take", on, was);
+                    if on && !was {
+                        assert!(paks(&self.p).iter().all(|x| !x.on), "clean game left a pak on");
+                    }
+                }
+            }
+            96..=98 => {
+                self.n += 1;
+                let id = self.n;
+                if self.rng.pct(50) {
+                    let name = format!("M{}", id);
+                    self.lua_files(&name);
+                    let mode = self.rng.below(4);
+                    if mode < 2 {
+                        let (mut order, mut state) = read_modstxt(&self.p).unwrap();
+                        order.push(name.clone());
+                        state.insert(name.clone(), mode == 0);
+                        write_modstxt(&self.p, &order, &state).unwrap();
+                    }
+                    if self.rng.pct(15) {
+                        put(&self.p.mods.join(&name).join("enabled.txt"), "");
+                    }
+                    self.log(format!("hand mod {}", name));
+                } else {
+                    let dirs = [".", "~mods", "LogicMods"];
+                    let (d, off, comps) = (dirs[self.rng.below(3)], self.rng.pct(30), self.rng.pct(50));
+                    let name = format!("P{}_P", id);
+                    self.pak_files(d, &name, off, comps);
+                    self.log(format!("hand pak {}/{}", d, name));
+                }
+            }
+            _ => {
+                let (order, _) = read_modstxt(&self.p).unwrap();
+                let Some(n) = self.rng.pick(&order) else { return };
+                let d = self.rng.below(5) as i64 - 2;
+                let before = read_modstxt(&self.p).unwrap().1;
+                self.call("move", "/api/move", json!({"name": n, "dir": d}));
+                assert_eq!(read_modstxt(&self.p).unwrap().1.iter().map(|(k, v)| (k.clone(), *v)).collect::<BTreeMap<_, _>>(), before.iter().map(|(k, v)| (k.clone(), *v)).collect::<BTreeMap<_, _>>(), "move changed on/off");
+            }
+        }
+    }
+
+    fn acf(&self) -> std::path::PathBuf {
+        let c = crate::workshop::content_dir(&self.p).unwrap();
+        c.parent().unwrap().parent().unwrap().join("appworkshop_2119830.acf")
+    }
+
+    fn ws_mod(&self, id: u32) -> String {
+        if id == 13 && self.collide { "ModB".into() } else { format!("Ws{}", id) }
+    }
+
+    fn ws_add(&mut self) {
+        let id = WS_IDS[self.rng.below(4)];
+        self.n += 1;
+        let item = crate::workshop::content_dir(&self.p).unwrap().join(id.to_string());
+        // unique length every time: the update stamp is size + whole-second mtime
+        let body = format!("W{}:{}", self.n, "y".repeat(self.n as usize % 400));
+        let m = self.ws_mod(id);
+        put(&item.join("MISERY/Binaries/Win64/ue4ss/Mods").join(&m).join("Scripts/main.lua"), &body);
+        if self.rng.pct(70) {
+            put(&item.join("MISERY/Content/Paks").join(format!("z_Ws{}_P.pak", id)), &body);
+        }
+        self.log(format!("ws add/update item {} ({})", id, m));
+    }
+
+    fn subscribed(&self, id: u32) -> bool {
+        self.acf_subs.as_ref().map_or(true, |s| s.contains(&id))
+    }
+
+    /// after a successful sync every subscribed item is installed with the author's current bytes
+    fn assert_synced(&mut self) {
+        let content = crate::workshop::content_dir(&self.p).unwrap();
+        for id in WS_IDS {
+            let item = content.join(id.to_string());
+            if !item.join("MISERY").is_dir() || !self.subscribed(id) {
+                continue;
+            }
+            for f in walk_files(&item.join("MISERY")) {
+                let rel = f.strip_prefix(&item).unwrap();
+                let live = self.p.game.join(rel);
+                let mut off = live.clone().into_os_string();
+                off.push(".off");
+                let got = fs::read_to_string(&live).or_else(|_| fs::read_to_string(std::path::PathBuf::from(off)));
+                let want = fs::read_to_string(&f).ok();
+                if self.switched && got.is_ok() && got.as_ref().ok() != want.as_ref() {
+                    // BUG (builds x workshop): the stored build still holds an older copy and sync thinks it is current
+                    *self.notes.entry("stale Workshop copy kept after a build switch".into()).or_default() += 1;
+                    continue;
+                }
+                assert_eq!(got.ok(), want, "item {}: {:?} is not installed as the author shipped it", id, rel);
+            }
+        }
+        // live Workshop files that match no subscribed item any more: not an invariant of the task, only counted
+        let mut current = BTreeSet::new();
+        for id in WS_IDS.iter().filter(|id| self.subscribed(**id)) {
+            current.extend(walk_files(&content.join(id.to_string()).join("MISERY")).iter().filter_map(|f| fs::read_to_string(f).ok()));
+        }
+        for f in walk_files(&self.p.mods).into_iter().chain(walk_files(&self.p.paks)) {
+            if fs::read_to_string(&f).map_or(false, |s| s.starts_with('W') && s.contains(':') && !current.contains(&s)) {
+                *self.notes.entry("live Workshop file that no subscribed item ships (stale copy / leftover of an unsubscribed item)".into()).or_default() += 1;
+            }
+        }
+    }
+
+    /// what a code would still change here: nothing, once it has been applied
+    fn assert_applied(&self, code: &str) {
+        if code.is_empty() {
+            return;
+        }
+        let r = crate::share::import(&self.p, code, false).unwrap();
+        assert_eq!((r["on"].clone(), r["off"].clone()), (json!([]), json!([])), "applied code would still change mods");
+    }
+
+    fn import_event(&mut self) {
+        let kind = self.rng.below(6);
+        let code = match kind {
+            0 | 1 => self.rng.pick(&self.codes.clone()),
+            2 => crate::share::export(&self.p).ok(),
+            3 => {
+                // corrupted: cut, one char replaced, or noise
+                let Some(c) = self.rng.pick(&self.codes.clone()) else { return };
+                let ch: Vec<char> = c.chars().collect();
+                let i = 8 + self.rng.below(ch.len().saturating_sub(8).max(1));
+                Some(match self.rng.below(5) {
+                    0 => ch[..i.min(ch.len())].iter().collect(),
+                    1 => ch.iter().enumerate().map(|(k, x)| if k == i { '!' } else { *x }).collect(),
+                    2 => ch.iter().enumerate().map(|(k, x)| if k == i { '\u{436}' } else { *x }).collect(),
+                    3 => format!("MISERY1:{}", "Zm9v".repeat(self.rng.below(40))),
+                    _ => ["", "MISERY1:", "  ", "hello", "MISERY1:{}", "MISERY1:\u{436}\u{436}"][self.rng.below(6)].to_string(),
+                })
+            }
+            _ => {
+                // crafted: hostile or wrongly typed content
+                let docs = [
+                    r#"{"mods":{"LiveLua":true,"BPModLoaderMod":false,"ModdingFramework":false,"../x":true,"ModA":1,"ModB":"yes","ModC":false,"Ghost":true},"paks":{"Alpha_P":false,"..\\x":true,"Beta_P":true},"settings":{"ModA":{"k":"1"},"LiveLua":{"a":1},"../../evil":{"a":1},"ModB":"x"},"x":"ж"}"#,
+                    r#"{"mods":[1,2],"paks":"x","settings":null}"#,
+                    r#"{}"#,
+                    r#"[]"#,
+                    r#"{"mods":{"LiveLua":true,"BPModLoaderMod":false},"paks":{}}"#,
+                    r#"null"#,
+                ];
+                Some(format!("MISERY1:{}", s_enc(docs[self.rng.below(docs.len())].as_bytes())))
+            }
+        };
+        let Some(code) = code else { return };
+        let apply = self.rng.pct(80);
+        let (c, v) = self.call("import", "/api/share/import", json!({"code": code, "apply": apply}));
+        if c == 200 && apply && kind != 3 && kind != 5 {
+            // a clean apply makes the state match the code; crafted ones may name things that do not exist, still no diff left
+            self.assert_applied(&code);
+        }
+        let _ = v;
+    }
+
+    fn build_delete_event(&mut self) {
+        let l = builds(&self.p).1;
+        let name = if self.rng.pct(8) { "ghost".to_string() } else { self.rng.pick(&l).unwrap() };
+        let dir = broot(&self.p).join(&name);
+        let gone = self.scan(&dir);
+        let (c, _) = self.call("build_delete", "/api/build/delete", json!({"name": name}));
+        if c == 200 {
+            assert!(!dir.exists());
+            // build_delete is remove_dir_all (builds.rs build_delete): the only deliberate permanent delete
+            let now = self.scan(&self.p.game);
+            let lost: Vec<String> = gone.iter().filter(|t| !now.contains(*t)).cloned().collect();
+            if !lost.is_empty() {
+                *self.notes.entry("build_delete destroyed files that existed nowhere else (permanent, not trash)".into()).or_default() += lost.len() as u32;
+            }
+            for t in lost {
+                self.seen.remove(&t);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------ invariants
+    fn check(&mut self) {
+        // mods.txt parses and has the plain "name : 0|1" shape UE4SS wants
+        let (_, state) = read_modstxt(&self.p).expect("mods.txt must parse");
+        let raw = fs::read_to_string(&self.p.modstxt).unwrap();
+        let line = regex::Regex::new(r"^[^\s:;][^:]* : [01]$").unwrap();
+        let mut n = 0;
+        for l in raw.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(line.is_match(l), "mods.txt line {:?} is not in the plain shape", l);
+            n += 1;
+        }
+        assert_eq!(n, state.len(), "mods.txt has duplicate or unparsed lines:\n{}", raw);
+        assert_eq!(state.get("BPModLoaderMod"), Some(&true), "BPModLoaderMod is not on:\n{}", raw);
+        let ml = mod_list(&self.p).expect("mod_list");
+        let ll = ml.iter().find(|m| m["name"] == "LiveLua");
+        assert!(ll.map_or(true, |m| m["on"] == false), "LiveLua got switched on:\n{}", raw);
+        assert!(state.get("LiveLua").map_or(true, |v| !*v), "LiveLua is on in mods.txt");
+        // nothing but our three folders in the tempdir root, no *.tmp anywhere
+        let mut top = list_names(&self.root);
+        top.sort();
+        assert_eq!(top, ["appdata", "local", "steamapps"], "something was created outside the fake game");
+        let full = self.tick % 3 == 0;
+        self.tick += 1;
+        if full {
+        let tmp: Vec<_> = walk_files(&self.root).into_iter().filter(|f| f.to_string_lossy().ends_with(".tmp")).collect();
+        assert!(tmp.is_empty(), "stray tmp files: {:?}", tmp);
+        // nothing ever lost: every token ever written is still somewhere under the game folder
+        let now = self.scan(&self.p.game);
+        for (t, what) in &self.seen {
+            assert!(now.contains(t), "LOST {} ({}) is nowhere under the game folder any more", t, what);
+        }
+        // a .off must never sit beside its live twin (the next rename would overwrite one of them)
+        for f in walk_files(&self.p.game) {
+            let s = f.to_string_lossy().to_string();
+            if (s.contains("Paks") || s.contains("Mods")) && s.ends_with(".off") && !s.contains("_trash") && !s.contains("MiseryBuilds") {
+                assert!(!Path::new(s.trim_end_matches(".off")).exists(), "both {} and its live twin exist", s);
+            }
+        }
+        }
+        // a finished or stopped search leaves every surviving mod as it was (unless the user changed things meanwhile)
+        if self.before.is_some() {
+            let b = bisect_state(&self.ctx);
+            let over = b.is_null() || !b["done"].is_null();
+            if over {
+                if !self.taint {
+                    let now = self.on_map();
+                    for (k, v) in self.before.as_ref().unwrap() {
+                        if let Some(nv) = now.get(k) {
+                            assert_eq!(nv, v, "{} is {} after the search, was {} before", k, nv, v);
+                        }
+                    }
+                }
+                if b.is_null() {
+                    self.before = None;
+                }
+            }
+        }
+        if is_vanilla(&self.p) && paks(&self.p).iter().any(|x| x.on) {
+            *self.notes.entry("a pak is on while Clean game is on (pak toggle / profile / import is not blocked in clean-game mode)".into()).or_default() += 1;
+        }
+        let ghosts = state.keys().filter(|k| !self.p.mods.join(k.as_str()).is_dir()).count();
+        if ghosts > 0 {
+            *self.notes.entry("mods.txt lines without a folder (seen after the step)".into()).or_default() += 1;
+        }
+    }
+
+}
+
+fn s_run(seed: u64, steps: usize, trace: STrace, stats: &mut SStats, notes: &mut BTreeMap<String, u32>, unguarded: &mut BTreeSet<String>) {
+    let mut w = SW::new(seed, trace.clone());
+    w.check();
+    for i in 0..steps {
+        lk(&trace).push(format!("--- seed {} step {}", seed, i));
+        if i == 40 && std::env::var("STRESS_SABOTAGE").is_ok() {
+            // self-check of the harness: destroy every copy of the first token, the run must then fail with LOST
+            for f in walk_files(&w.p.game) {
+                if fs::read_to_string(&f).map_or(false, |s| s == "H1:") {
+                    fs::remove_file(f).unwrap();
+                }
+            }
+        }
+        w.step();
+        w.check();
+    }
+    // wind down: a still-running search must stop cleanly and the game folder must still hold every build
+    w.running.store(false, Ordering::SeqCst);
+    if w.bis_active() {
+        w.call("bisect_stop", "/api/bisect/stop", json!({}));
+    }
+    w.tick = 0;
+    w.check();
+    for (k, v) in &w.stats {
+        let e = stats.entry(k.clone()).or_insert((0, 0));
+        e.0 += v.0;
+        e.1 += v.1;
+    }
+    for (k, v) in &w.notes {
+        *notes.entry(k.clone()).or_default() += v;
+    }
+    unguarded.extend(w.unguarded.iter().cloned());
+    let _ = w.seed;
+}
+
+#[test]
+fn stress_random_events() {
+    let long = std::env::var("STRESS_LONG").is_ok();
+    let (seeds, steps): (Vec<u64>, usize) = match std::env::var("STRESS_SEED").ok().and_then(|s| s.parse::<u64>().ok()) {
+        Some(s) => (vec![s], if long { 1000 } else { 300 }),
+        None if long => ((1..=200).collect(), 1000),
+        None => ((1..=20).collect(), 300),
+    };
+    // every seed has its own tempdir and Ctx, so seeds run side by side on a few threads
+    let next = AtomicUsize::new(0);
+    let done: Mutex<(SStats, BTreeMap<String, u32>, BTreeSet<String>)> = Mutex::new(Default::default());
+    let failed: Mutex<Vec<(u64, Vec<String>, String)>> = Mutex::new(vec![]);
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                let Some(&seed) = seeds.get(i) else { break };
+                let trace: STrace = Arc::new(Mutex::new(vec![]));
+                let (mut stats, mut notes, mut ung) = (SStats::new(), BTreeMap::new(), BTreeSet::new());
+                let t2 = trace.clone();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s_run(seed, steps, t2, &mut stats, &mut notes, &mut ung)));
+                match r {
+                    Ok(()) => {
+                        let mut d = lk(&done);
+                        for (k, v) in stats {
+                            let e = d.0.entry(k).or_insert((0, 0));
+                            e.0 += v.0;
+                            e.1 += v.1;
+                        }
+                        for (k, v) in notes {
+                            *d.1.entry(k).or_default() += v;
+                        }
+                        d.2.extend(ung);
+                    }
+                    Err(e) => {
+                        let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        let t = lk(&trace);
+                        let keep = if std::env::var("STRESS_FULL").is_ok() { usize::MAX } else { 30 };
+                        lk(&failed).push((seed, t.iter().rev().take(keep).rev().cloned().collect(), msg));
+                    }
+                }
+            });
+        }
+    });
+    let d = lk(&done);
+    eprintln!("stress: {} seeds x {} steps; events (ok, refused/err):", seeds.len(), steps);
+    for (k, v) in &d.0 {
+        eprintln!("  {:<16} {:>5} {:>5}", k, v.0, v.1);
+    }
+    for (k, v) in &d.1 {
+        eprintln!("  NOTE x{}: {}", v, k);
+    }
+    eprintln!("  mutations accepted while the game was running (no guard): {:?}", d.2);
+    let mut f = lk(&failed);
+    f.sort_by_key(|x| x.0);
+    for (seed, t, msg) in f.iter() {
+        eprintln!("
+STRESS FAILED: seed={} (replay: STRESS_SEED={}): {}
+  last events:", seed, seed, msg);
+        for l in t {
+            eprintln!("    {}", l);
+        }
+    }
+    assert!(f.is_empty(), "stress failed for seeds {:?}", f.iter().map(|x| x.0).collect::<Vec<_>>());
+}
+
+// ---- minimal repros of what stress_random_events found (product bugs; #[ignore] until fixed, run with --ignored) ----
+
+fn rw() -> SW {
+    let w = SW::new(1, Arc::new(Mutex::new(vec![])));
+    set_active(&w.p, "Main").unwrap();
+    w
+}
+
+fn r_item(w: &SW, id: u32, body: &str) {
+    let item = crate::workshop::content_dir(&w.p).unwrap().join(id.to_string());
+    put(&item.join("MISERY/Binaries/Win64/ue4ss/Mods/WsR/Scripts/main.lua"), body);
+}
+
+/// BUG 1 (workshop.rs sync, `changed` test at the copy step): the record is per item, not per build. An item updated while another
+/// build was live is recorded as current, so the older copy inside a stored build is never refreshed after switching back to it.
+#[test]
+fn repro_workshop_update_missed_by_stored_build() {
+    let w = rw();
+    build_create(&w.p, &json!("Alt"), "clean").unwrap();
+    r_item(&w, 11, "v1");
+    crate::workshop::sync(&w.ctx, &w.p).unwrap(); // Main gets v1
+    build_switch(&w.ctx, &w.p, "Alt").unwrap();
+    r_item(&w, 11, "v2 longer");
+    crate::workshop::sync(&w.ctx, &w.p).unwrap(); // Alt gets v2, the record now says v2
+    build_switch(&w.ctx, &w.p, "Main").unwrap();
+    crate::workshop::sync(&w.ctx, &w.p).unwrap();
+    assert_eq!(fs::read_to_string(w.p.mods.join("WsR/Scripts/main.lua")).unwrap(), "v2 longer", "Main still has the old Workshop copy");
+}
+
+/// BUG 2 (server.rs profile/load, legacy branch): an old-format profile {mod: on} is applied without the guards share::import has:
+/// LiveLua gets switched on and BPModLoaderMod off.
+#[test]
+fn repro_legacy_profile_ignores_system_mod_guards() {
+    let w = rw();
+    w.ctx.cfg_edit(|c| {
+        c.insert("profiles".into(), json!({"old": {"LiveLua": true, "BPModLoaderMod": false, "ModA": false}}));
+        Ok(())
+    }).unwrap();
+    let (c, _) = crate::server::post(&w.ctx, "/api/profile/load", &json!({"name": "old"}));
+    assert_eq!(c, 200);
+    let st = read_modstxt(&w.p).unwrap().1;
+    assert_eq!(st.get("LiveLua"), Some(&false), "LiveLua was switched on by a profile");
+    assert_eq!(st.get("BPModLoaderMod"), Some(&true), "BPModLoaderMod was switched off by a profile");
+}
+
+/// BUG 3 (server.rs profile/load vs share/import): /api/share/import apply=true refuses while the game runs, the profile load that
+/// applies the very same code does not.
+#[test]
+fn repro_profile_load_while_game_running() {
+    let w = rw();
+    crate::server::post(&w.ctx, "/api/profile/save", &json!({"name": "p"}));
+    crate::server::post(&w.ctx, "/api/toggle", &json!({"name": "ModA", "on": false}));
+    w.running.store(true, Ordering::SeqCst);
+    let code = crate::share::export(&w.p).unwrap();
+    let (ci, _) = crate::server::post(&w.ctx, "/api/share/import", &json!({"code": code, "apply": true}));
+    assert_eq!(ci, 409, "import is guarded");
+    let (c, _) = crate::server::post(&w.ctx, "/api/profile/load", &json!({"name": "p"}));
+    assert_ne!(c, 200, "profile load changed mods.txt/paks while the game runs");
+}
+
+/// BUG 4 (workshop.rs delete_mod, trash dir = whole-second stamp): two deletes of the same pak within one second land in the same
+/// _trash/<stamp>/Paks folder and the second rename replaces the first file: the first version is gone for good.
+#[test]
+fn repro_same_second_pak_delete_overwrites_trash() {
+    let mut w = rw();
+    let mut hit = false;
+    for _ in 0..30 {
+        w.pak_files(".", "Dup_P", false, false);
+        let a = crate::workshop::delete_mod(&w.ctx, &w.p, "pak", ".", "Dup_P").unwrap();
+        w.pak_files(".", "Dup_P", false, false); // e.g. reinstalled / brought back by a build switch
+        let b = crate::workshop::delete_mod(&w.ctx, &w.p, "pak", ".", "Dup_P").unwrap();
+        if a == b {
+            hit = true;
+            break;
+        }
+    }
+    assert!(hit, "never got two deletes inside one second");
+    let now = w.scan(&w.p.game);
+    for (t, what) in &w.seen {
+        assert!(now.contains(t), "LOST {} ({})", t, what);
+    }
+}
+
+/// BUG 5 (diag.rs bisect_start): nothing stops a second start while a search is open (the route has no guard either). The new
+/// `saved` is the half-switched-off state, so stopping restores a state with mods off that the user had on.
+#[test]
+fn repro_second_bisect_start_loses_saved_state() {
+    let w = rw();
+    let before = w.on_map();
+    crate::server::post(&w.ctx, "/api/bisect/start", &json!({}));
+    crate::server::post(&w.ctx, "/api/bisect/start", &json!({}));
+    crate::server::post(&w.ctx, "/api/bisect/stop", &json!({}));
+    assert_eq!(w.on_map(), before, "mods that were on before the first start are still off after stop");
+}
+
+/// BUG 6 (diag.rs bisect_answer): an answer that arrives after the search is done (a double click on the last button) is processed
+/// again: with `confirm` set it re-runs the verdict and can turn "culprit ModB" into "no single culprit".
+#[test]
+fn repro_extra_bisect_answer_flips_verdict() {
+    let w = rw();
+    bisect_start(&w.ctx, &w.p).unwrap();
+    let verdict = loop {
+        let b = Bisect::from_value(&bisect_state(&w.ctx));
+        if let Some(d) = b.done {
+            break d;
+        }
+        // the "game" is broken while ModB is enabled
+        let works = !read_modstxt(&w.p).unwrap().1["ModB"];
+        bisect_answer(&w.ctx, &w.p, works).unwrap();
+    };
+    assert_eq!(verdict, "ModB");
+    bisect_answer(&w.ctx, &w.p, true).unwrap(); // the second click of a double click
+    assert_eq!(Bisect::from_value(&bisect_state(&w.ctx)).done.as_deref(), Some("ModB"), "the verdict changed after it was final");
+}
+
+/// BUG 7 (core.rs set_vanilla): with no dwmapi.dll (UE4SS not installed) "clean game on" still switches every pak off and records
+/// them, but is_vanilla() stays false, so "off" does nothing and the paks stay off.
+#[test]
+fn repro_vanilla_without_dll_strands_paks() {
+    let w = rw();
+    fs::remove_file(w.p.win64.join("dwmapi.dll")).unwrap();
+    let before: Vec<_> = paks(&w.p).iter().filter(|x| x.on).map(|x| x.name.clone()).collect();
+    assert!(!before.is_empty());
+    set_vanilla(&w.ctx, &w.p, true).unwrap();
+    set_vanilla(&w.ctx, &w.p, false).unwrap();
+    let after: Vec<_> = paks(&w.p).iter().filter(|x| x.on).map(|x| x.name.clone()).collect();
+    assert_eq!(after, before, "paks stayed off after Clean game was turned off");
+}
+
+/// NOTE 8 (builds.rs build_delete): the one place where a delete is permanent (remove_dir_all, not _trash). A mod that lives only in
+/// that build is gone; stress_random_events exempts it and counts it.
+#[test]
+#[ignore = "NOTE: build_delete is a permanent remove_dir_all, mods that exist only in that build are not moved to _trash"]
+fn repro_build_delete_is_not_recoverable() {
+    let mut w = rw();
+    build_create(&w.p, &json!("Alt"), "copy").unwrap();
+    build_switch(&w.ctx, &w.p, "Alt").unwrap();
+    w.lua_files("OnlyInAlt");
+    build_switch(&w.ctx, &w.p, "Main").unwrap();
+    build_delete(&w.p, "Alt").unwrap();
+    let now = w.scan(&w.p.game);
+    for (t, what) in &w.seen {
+        assert!(now.contains(t), "LOST {} ({}) after build_delete", t, what);
+    }
 }

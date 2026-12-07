@@ -859,7 +859,9 @@ pub fn set_vanilla(ctx: &Ctx, p: &Paths, on: bool) -> R<()> {
     let dll = p.win64.join("dwmapi.dll");
     let off = p.win64.join("dwmapi.dll.off");
     ctx.cfg_edit(|c| {
-        if on && !is_vanilla(p) {
+        // without a dwmapi.dll is_vanilla() never turns true, so the recorded paks mark the state too
+        let van = is_vanilla(p) || c.contains_key("vanilla_paks");
+        if on && !van {
             if dll.is_file() {
                 fs::rename(&dll, &off).map_err(e2s)?; // UE4SS is not loaded at all -> no Lua mods
             }
@@ -868,8 +870,10 @@ pub fn set_vanilla(ctx: &Ctx, p: &Paths, on: bool) -> R<()> {
                 toggle_pak(p, &x.dir, &x.name, false)?;
             }
             c.insert("vanilla_paks".into(), Value::Array(live.iter().map(|x| json!([x.dir, x.name])).collect()));
-        } else if !on && is_vanilla(p) {
-            fs::rename(&off, &dll).map_err(e2s)?;
+        } else if !on && van {
+            if off.is_file() {
+                fs::rename(&off, &dll).map_err(e2s)?;
+            }
             if let Some(Value::Array(l)) = c.shift_remove("vanilla_paks") {
                 for it in l {
                     if let (Some(d), Some(n)) = (it[0].as_str(), it[1].as_str()) {

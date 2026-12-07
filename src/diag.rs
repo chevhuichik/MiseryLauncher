@@ -115,6 +115,9 @@ pub fn bisect_answer(ctx: &Ctx, p: &Paths, works: bool) -> R<()> {
             Some(v) if !v.is_null() => Bisect::from_value(v),
             _ => return Ok(()),
         };
+        if b.done.is_some() {
+            return Ok(()); // a late answer (double click) must not reopen a final verdict
+        }
         // works with the half off -> the culprit is in that half; still broken -> it is in the other half
         b.suspects = if works { b.testing.clone() } else { b.suspects.iter().filter(|n| !b.testing.contains(n)).cloned().collect() };
         b.step += 1;
@@ -142,6 +145,9 @@ pub fn bisect_answer(ctx: &Ctx, p: &Paths, works: bool) -> R<()> {
 /// suspects: Lua mods with a script and every live pak mod
 pub fn bisect_start(ctx: &Ctx, p: &Paths) -> R<()> {
     ctx.cfg_edit(|c| {
+        if c.get("bisect").map(|v| !v.is_null()).unwrap_or(false) {
+            return Ok(()); // keep the original `saved` state of the open search
+        }
         let (_, state) = read_modstxt(p)?;
         let ml = mod_list(p)?;
         let on = |m: &Value| m["on"] == true;

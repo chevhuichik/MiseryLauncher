@@ -328,6 +328,9 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
         }
         "/api/profile/load" => {
             let name = q.s("name")?;
+            if ctx.game_running() {
+                return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into()));
+            }
             let prof = ctx.load_cfg().get("profiles").and_then(|v| v.get(&name)).cloned().ok_or_else(|| key_err(&name))?;
             if let Some(code) = prof.as_str() {
                 return Ok(Some(crate::share::import(p, code, true)?));
@@ -339,6 +342,8 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
                 if let (Some(v), Some(_)) = (vals.as_object(), find_cfg(p, n)) { write_config(p, n, v)?; }
             }
             for (k, v) in on.as_object().into_iter().flatten() {
+                // same guards as share::import: libraries are never switched off, LiveLua never on
+                if (SYSTEM.contains(&k.as_str()) && !truthy(v)) || (k == "LiveLua" && truthy(v)) { continue }
                 if !order.contains(k) {
                     order.push(k.clone());
                 }
