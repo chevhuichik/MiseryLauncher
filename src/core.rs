@@ -390,6 +390,19 @@ pub fn write_modstxt(p: &Paths, order: &[String], state: &IndexMap<String, bool>
     fs::rename(&tmp, &p.modstxt).map_err(e2s)
 }
 
+/// enabled.txt starts a mod whatever mods.txt says (UE4SS), so "off" must also park it as enabled.txt.off
+pub fn set_enabled_txt(p: &Paths, name: &str, on: bool) -> R<()> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") { return Ok(()) }
+    let et = p.mods.join(name).join("enabled.txt");
+    let off = et.with_file_name("enabled.txt.off");
+    if !on && et.is_file() {
+        fs::rename(&et, &off).map_err(e2s)?;
+    }
+    if on && off.is_file() {
+        fs::rename(&off, &et).map_err(e2s)?;
+    }
+    Ok(())
+}
 
 pub fn mod_list(p: &Paths) -> R<Vec<Value>> {
     let (order, state) = read_modstxt(p)?;
@@ -408,7 +421,7 @@ pub fn mod_list(p: &Paths) -> R<Vec<Value>> {
         let (cat, desc) = INFO.iter().find(|x| x.0 == n).map(|x| (pick(x.1), pick(x.2))).unwrap_or((tr!("Другое", "Other"), ""));
         let et = d.join("enabled.txt").is_file();
         out.push(json!({"name": n, "on": *state.get(&n).unwrap_or(&false) || et, "byEnabledTxt": et, "listed": state.contains_key(&n),
-                        "system": SYSTEM.contains(&n.as_str()), "cat": cat, "desc": desc, "script": has_script,
+                        "system": SYSTEM.contains(&n.as_str()), "cat": cat, "desc": desc, "script": has_script, "lua": d.join("Scripts").join("main.lua").is_file(),
                         "config": find_cfg(p, &n).is_some(), "kind": "lua"}));
     }
     for x in paks(p) {
@@ -422,7 +435,8 @@ pub fn mod_list(p: &Paths) -> R<Vec<Value>> {
 // ---------- log analysis ----------
 re!(R_VER, r"UE4SS - (v[\d.]+[^-\n]*)");
 re!(R_LOADPATH, r"Loading mods from: (.+)");
-re!(R_START, r"Starting Lua mod '([^']+)'");
+re!(R_START, r"Starting (?:Lua|C\+\+) mod '([^']+)'");
+re!(R_SCRIPT, r"(?i)Mods[\\/]([^\\/]+)[\\/]Scripts");
 re!(R_DIS, r"Mod '([^']+)' disabled in mods.txt");
 re!(R_TAG, r"\[Lua\] \[([A-Za-z0-9_]+)\]");
 re!(R_ERR, r"\berror\b|failed|not found|attempt to");
@@ -472,7 +486,9 @@ pub fn analyze(ctx: &Ctx, p: &Paths) -> Value {
     }
     let mut current: Option<String> = None;
     let mut mods: Vec<(String, ModLog)> = vec![];
-    for l in &lines {
+    let mut prev_err = false; // the line before was a runtime error: its "stack traceback:" is part of it
+    for (i, l) in lines.iter().enumerate() {
+        let was_err = std::mem::take(&mut prev_err);
         if let Some(s) = R_START.captures(l) {
             current = Some(s[1].to_string());
             entry(&mut mods, &s[1], true);
@@ -486,8 +502,17 @@ pub fn analyze(ctx: &Ctx, p: &Paths) -> Value {
         let who = tag.clone().or_else(|| current.clone());
         let low = l.to_lowercase();
         let msg = R_PREFIX.replace(l, "").to_string();
-        if low.contains("error executing script") || low.contains("failed to execute main script") || low.contains("stack traceback") {
-            entry(&mut mods, who.as_deref().filter(|w| !w.is_empty()).unwrap_or("?"), true).errors.push(msg);
+        // UE4SS's runtime Lua errors carry no [Lua] tag; the mod is the one in the script path of the message or its traceback
+        let runtime = low.contains("error executing hook") || low.contains("lua_pcall returned") || msg.starts_with("Error:") || low.contains("error executing script") || low.contains("stack traceback");
+        if low.contains("failed to execute main script") || runtime {
+            if low.contains("stack traceback") && was_err { prev_err = true; continue; }
+            // this line and its traceback lines (they have no timestamp): the first script path that is not a shared library
+            let by_path = lines[i..].iter().take(12).enumerate().take_while(|(k, x)| *k == 0 || !R_TS.is_match(x.trim_start_matches('\u{feff}')))
+                .flat_map(|(_, x)| R_SCRIPT.captures_iter(x).map(|c| c[1].to_string()).collect::<Vec<_>>())
+                .find(|m| !m.eq_ignore_ascii_case("shared"));
+            let who = by_path.or(who).filter(|w| !w.is_empty()).unwrap_or_else(|| "?".into());
+            entry(&mut mods, &who, true).errors.push(msg);
+            prev_err = true;
         } else if tag.is_some() && R_ERR.is_match(&low) {
             entry(&mut mods, &who.unwrap(), true).errors.push(msg);
         } else if tag.is_some() && R_WARN.is_match(&low) {
@@ -520,11 +545,14 @@ pub fn analyze(ctx: &Ctx, p: &Paths) -> Value {
     }
     res.insert("mods".into(), Value::Object(mj));
     // mods.txt changed after this run: the per-mod statuses describe an older set
-    res.insert("stale".into(), json!(mtime(&p.modstxt).map(|t| t > log_time + 2.0).unwrap_or(false)));
+    // run start = the log's first timestamp; without one fall back to the end of the log
+    let run_start = lines.first().and_then(|l| log_ts(l));
+    res.insert("logStart".into(), json!(run_start));
+    res.insert("stale".into(), json!(mtime(&p.modstxt).map(|t| t > run_start.unwrap_or(log_time + 2.0)).unwrap_or(false)));
     let last: Vec<String> = lines[lines.len().saturating_sub(12)..].iter().map(|l| R_PREFIX.replace(l, "").to_string()).collect();
     res.insert("last".into(), strs(&last));
     let newest_crash = glob_all(&p.crashes).iter().map(|d| crash_time(d)).fold(0.0, f64::max);
-    if !lines.is_empty() && newest_crash >= log_time - 120.0 && !ctx.game_running() {
+    if !lines.is_empty() && newest_crash >= run_start.unwrap_or(log_time - 120.0) && !ctx.game_running() {
         // the log stopped without a clean shutdown: the last mod that spoke is the suspect
         let spoke: Vec<String> = lines[lines.len().saturating_sub(40)..].iter().filter_map(|l| R_TAG.captures(l).map(|s| s[1].to_string())).collect();
         issues.push(json!({"level": "error", "mod": spoke.last(),

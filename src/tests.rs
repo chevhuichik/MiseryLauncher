@@ -932,3 +932,111 @@ fn diyagi_fork_is_swapped_back() {
     assert_ne!(fs::read(f.p.win64.join("dwmapi.dll")).unwrap(), b"fork dll");
     assert!(!f.p.win64.join("UE4SS-settings.ini").exists());
 }
+
+// ---- fable6 fixes ----
+
+fn quiet_ctx(root: &Path) -> Ctx {
+    let cfg = root.join("s.json");
+    put(&cfg, "{}");
+    let hooks = Hooks {
+        rename: Box::new(|a, b| fs::rename(a, b)),
+        launch: Box::new(|| Ok(())),
+        proc: Box::new(|| Proc::None),
+        running: Box::new(|| false),
+        kill: Box::new(|| {}),
+        judge: Box::new(|_, _, _| Judge { crash: false, errors: vec![] }),
+    };
+    Ctx::new(cfg, root.join("local"), hooks)
+}
+
+#[test]
+fn workshop_sync_keeps_a_disabled_pak_off() {
+    let t = tempfile::tempdir().unwrap();
+    let p = Paths::new(&t.path().join("steamapps/common/MISERY"), &t.path().join("local"));
+    let ws = t.path().join("steamapps/workshop/content/2119830/2/MISERY/Content/Paks");
+    put(&p.modstxt, "");
+    put(&ws.join("z_Snow_P.pak"), "v1");
+    let ctx = quiet_ctx(t.path());
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.paks.join("z_Snow_P.pak")).unwrap(), "v1");
+    toggle_pak(&p, ".", "z_Snow_P", false).unwrap();
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert!(!p.paks.join("z_Snow_P.pak").exists(), "sync switched the pak back on");
+    put(&ws.join("z_Snow_P.pak"), "v2 longer");                      // the author updates it
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert!(!p.paks.join("z_Snow_P.pak").exists());
+    assert_eq!(fs::read_to_string(p.paks.join("z_Snow_P.pak.off")).unwrap(), "v2 longer");
+}
+
+#[test]
+fn enabled_txt_is_switched_by_search_and_share_code() {
+    let f = fx();
+    let et = f.p.mods.join("ModB/enabled.txt");
+    let parked = f.p.mods.join("ModB/enabled.txt.off");
+    put(&et, "");
+    // search: while ModB is in the tested half it must really be off, and it comes back at the end
+    bisect_start(&f.ctx, &f.p).unwrap();
+    for _ in 0..20 {
+        let b = Bisect::from_value(&bisect_state(&f.ctx));
+        if b.done.is_some() { break }
+        assert_eq!(b.testing.contains(&"ModB".to_string()), !et.exists() && parked.exists(), "{:?}", b.testing);
+        bisect_answer(&f.ctx, &f.p, true).unwrap();
+    }
+    assert!(et.exists() && !parked.exists());
+    // share code that has ModB off
+    fs::remove_file(&et).unwrap();
+    put(&f.p.modstxt, "BPModLoaderMod : 1\nModA : 1\nModB : 0\nModC : 1\n");
+    let code = crate::share::export(&f.p).unwrap();
+    put(&et, "");
+    put(&f.p.modstxt, "BPModLoaderMod : 1\nModA : 1\nModB : 0\nModC : 1\n");   // mods.txt says off, enabled.txt keeps it on
+    crate::share::import(&f.p, &code, true).unwrap();
+    assert!(!et.exists() && parked.exists());
+}
+
+#[test]
+fn search_confirms_the_last_suspect_before_naming_it() {
+    // the search narrows to ModB, but with only ModB on the problem is gone: a combination, not one mod
+    let f = fx();
+    bisect_start(&f.ctx, &f.p).unwrap();
+    let mut seen_confirm = false;
+    for _ in 0..20 {
+        let b = Bisect::from_value(&bisect_state(&f.ctx));
+        if b.done.is_some() { break }
+        if let Some(c) = &b.confirm {
+            seen_confirm = true;
+            assert_eq!(b.suspects, vec![c.clone()]);
+            assert!(!b.testing.contains(c) && b.testing.len() + 1 == b.all.len());
+            bisect_answer(&f.ctx, &f.p, true).unwrap(); // works with only the suspect on
+        } else {
+            let off = !read_modstxt(&f.p).unwrap().1["ModB"] || !b.suspects.contains(&"ModB".to_string());
+            bisect_answer(&f.ctx, &f.p, off).unwrap();
+        }
+    }
+    let b = Bisect::from_value(&bisect_state(&f.ctx));
+    assert!(seen_confirm && b.none);
+    assert!(read_modstxt(&f.p).unwrap().1.values().all(|v| *v));
+}
+
+#[test]
+fn runtime_lua_errors_go_to_the_mod_in_the_script_path() {
+    let f = fx();
+    let log = [
+        "[2026-12-07 02:00:00.1000000] UE4SS - v3.0.1",
+        "[2026-12-07 02:00:01.0000000] Starting Lua mod 'ModA'",
+        "[2026-12-07 02:00:02.0000000] Starting Lua mod 'ModC'",
+        r"[2026-12-07 02:00:30.0000000] Error executing hook pre-callback 1: C:\g\ue4ss\Mods\ModA\Scripts\main.lua:5: boom",
+        "stack traceback:",
+        r"	C:\g\ue4ss\Mods\shared\lib.lua:1: in function 'x'",
+        "[2026-12-07 02:00:31.0000000] [Lua::call_function] lua_pcall returned 2 => bad",
+        "stack traceback:",
+        r"	[C]: in ?",
+        r"	C:\g\ue4ss\Mods\shared\lib.lua:1: in function 'x'",
+        r"	C:\g\ue4ss\Mods\ModB\Scripts\main.lua:9: in function <x>",
+        "[2026-12-07 02:00:32.0000000] [Lua] [ModC] fine",
+    ].join("\n");
+    put(&f.p.log, &log);
+    let a = analyze(&f.ctx, &f.p);
+    let n = |m: &str| a["mods"][m]["errors"].as_array().map(|e| e.len()).unwrap_or(0);
+    assert_eq!((n("ModA"), n("ModB"), n("ModC")), (1, 1, 0), "{}", a["mods"]);
+    assert!(a["logStart"].as_f64().is_some());
+}

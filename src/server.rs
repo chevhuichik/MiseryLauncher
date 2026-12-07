@@ -261,14 +261,7 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             }
             state.insert(name.clone(), on);
             write_modstxt(p, &order, &state)?;
-            let et = p.mods.join(&name).join("enabled.txt");
-            let off = et.with_file_name("enabled.txt.off");
-            if !on && et.is_file() {
-                std::fs::rename(&et, &off).map_err(e2s)?; // enabled.txt would load it anyway
-            }
-            if on && off.is_file() {
-                std::fs::rename(&off, &et).map_err(e2s)?;
-            }
+            set_enabled_txt(p, &name, on)?;
         }
         "/api/move" => {
             let (mut order, state) = read_modstxt(p)?;
@@ -356,6 +349,7 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
                     order.push(k.clone());
                 }
                 state.insert(k.clone(), truthy(v));
+                set_enabled_txt(p, k, truthy(v))?;
             }
             write_modstxt(p, &order, &state)?;
         }

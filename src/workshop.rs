@@ -14,6 +14,14 @@ pub fn content_dir(p: &Paths) -> Option<PathBuf> {
 }
 
 /// where a file installed before the subscription waits while the Workshop copy is in place
+/// a pak the user switched off lives as `x.pak.off`: that file is the install, keep it off
+fn live_or_off(f: PathBuf) -> PathBuf {
+    let mut s = f.as_os_str().to_os_string();
+    s.push(".off");
+    let off = PathBuf::from(s);
+    if !f.is_file() && off.is_file() { off } else { f }
+}
+
 fn pre_path(f: &Path) -> PathBuf {
     let mut s = f.as_os_str().to_os_string();
     s.push(".pre_workshop");
@@ -87,7 +95,7 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
             // an item must not ship our backup name: on unsubscribe it would be "restored" and stay installed
             // Windows names ignore case and trailing dots/spaces: "x.PRE_WORKSHOP. " is the same file
             if src.file_name().map_or(false, |n| n.to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase().ends_with(".pre_workshop")) { continue }
-            let dst = p.game.join(rel);
+            let dst = live_or_off(p.game.join(rel));
             let st = stamp(&src);
             // copy what is missing or what the author changed since the last sync; local edits of unchanged files stay
             // a file this item never installed before (first subscribe) replaces what was there: an older copy from a zip
@@ -117,7 +125,7 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     for (rel, _) in prev.values().flat_map(recorded) {
         let rel = rel.as_str();
         if keep.contains(rel) || rel.contains("..") || !rel.starts_with("MISERY/") { continue }
-        let dst = p.game.join(rel);
+        let dst = live_or_off(p.game.join(rel));
         let pre = pre_path(&dst);
         if pre.is_file() {
             if fs::rename(&pre, &dst).is_err() { let _ = fs::remove_file(&dst).and_then(|_| fs::rename(&pre, &dst)); }

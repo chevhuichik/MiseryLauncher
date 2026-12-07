@@ -17,6 +17,10 @@ pub struct Bisect {
     pub step: i64,
     pub testing: Vec<String>,
     pub done: Option<String>,
+    /// the one suspect left: the last run has only it on and must still be broken
+    pub confirm: Option<String>,
+    /// finished without a culprit (the cause is not a single mod)
+    pub none: bool,
 }
 
 fn vstrs(v: &Value) -> Vec<String> {
@@ -32,11 +36,13 @@ impl Bisect {
             step: v["step"].as_i64().unwrap_or(1),
             testing: vstrs(&v["testing"]),
             done: v["done"].as_str().map(String::from),
+            confirm: v["confirm"].as_str().map(String::from),
+            none: truthy(&v["none"]),
         }
     }
     pub fn to_value(&self) -> Value {
         let saved: Map<String, Value> = self.saved.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-        json!({"saved": saved, "suspects": self.suspects, "all": self.all, "step": self.step, "testing": self.testing, "done": self.done})
+        json!({"saved": saved, "suspects": self.suspects, "all": self.all, "step": self.step, "testing": self.testing, "done": self.done, "confirm": self.confirm, "none": self.none})
     }
 }
 
@@ -51,7 +57,7 @@ fn bisect_set(p: &Paths, state: &mut IndexMap<String, bool>, n: &str, on: bool) 
         toggle_pak(p, d, name, on)
     } else {
         state.insert(n.to_string(), on);
-        Ok(())
+        set_enabled_txt(p, n, on)
     }
 }
 
@@ -68,6 +74,26 @@ pub fn bisect_apply(p: &Paths, b: &mut Bisect) -> R<()> {
     write_modstxt(p, &order, &state)
 }
 
+fn suspect_label(d: &str) -> String {
+    match d.strip_prefix("pak:") {
+        Some(r) => tr!("{} (пак)", "{} (pak)", r.split_once('|').map(|x| x.1).unwrap_or(r)),
+        None => d.to_string(),
+    }
+}
+
+/// last run of the search: the single suspect on, the rest of the set off
+fn bisect_confirm(p: &Paths, b: &mut Bisect) -> R<()> {
+    let (order, mut state) = read_modstxt(p)?;
+    let c = b.suspects[0].clone();
+    for n in &b.all.clone() {
+        bisect_set(p, &mut state, n, *n == c)?;
+    }
+    b.testing = b.all.iter().filter(|n| **n != c).cloned().collect();
+    b.testing.sort();
+    b.confirm = Some(c);
+    write_modstxt(p, &order, &state)
+}
+
 pub fn bisect_restore(p: &Paths, b: &Bisect) -> R<()> {
     let (order, mut state) = read_modstxt(p)?;
     for (k, v) in &b.saved {
@@ -76,6 +102,8 @@ pub fn bisect_restore(p: &Paths, b: &Bisect) -> R<()> {
     for n in &b.all {
         if n.starts_with("pak:") {
             bisect_set(p, &mut state, n, true)?; // every pak suspect was on when the search started
+        } else {
+            set_enabled_txt(p, n, true)?; // a suspect started by enabled.txt gets it back
         }
     }
     write_modstxt(p, &order, &state)
@@ -90,12 +118,19 @@ pub fn bisect_answer(ctx: &Ctx, p: &Paths, works: bool) -> R<()> {
         // works with the half off -> the culprit is in that half; still broken -> it is in the other half
         b.suspects = if works { b.testing.clone() } else { b.suspects.iter().filter(|n| !b.testing.contains(n)).cloned().collect() };
         b.step += 1;
-        if b.suspects.len() <= 1 {
+        let none_msg = tr!("Одного виноватого мода нет: проблема не связана с модами или нужна пара модов сразу", "No single culprit: the cause is not a mod, or it takes several mods together");
+        if let Some(c) = b.confirm.clone() {
+            // confirm run (only `c` was on): broken = it is the culprit, fine = it is not
             bisect_restore(p, &b)?;
-            b.done = b.suspects.first().map(|d| match d.strip_prefix("pak:") {
-                Some(r) => tr!("{} (пак)", "{} (pak)", r.split_once('|').map(|x| x.1).unwrap_or(r)),
-                None => d.clone(),
-            });
+            b.none = works;
+            b.done = Some(if works { none_msg.to_string() } else { suspect_label(&c) });
+        } else if b.suspects.is_empty() {
+            bisect_restore(p, &b)?; // every answer was "still broken": none of the suspects matters
+            b.none = true;
+            b.done = Some(none_msg.to_string());
+        } else if b.suspects.len() == 1 {
+            // narrowed by elimination only: prove it with a run where just this suspect is on
+            bisect_confirm(p, &mut b)?;
         } else {
             bisect_apply(p, &mut b)?;
         }
@@ -112,7 +147,7 @@ pub fn bisect_start(ctx: &Ctx, p: &Paths) -> R<()> {
         let on = |m: &Value| m["on"] == true;
         let mut sus: Vec<String> = ml.iter().filter(|m| m["kind"] == "lua" && on(m) && m["system"] == false && m["script"] == true).map(|m| m["name"].as_str().unwrap_or("").to_string()).collect();
         sus.extend(ml.iter().filter(|m| m["kind"] == "pak" && on(m)).map(|m| format!("pak:{}|{}", m["dir"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""))));
-        let mut b = Bisect { saved: state, suspects: sus.clone(), all: sus, step: 1, testing: vec![], done: None };
+        let mut b = Bisect { saved: state, suspects: sus.clone(), all: sus, step: 1, testing: vec![], done: None, confirm: None, none: false };
         bisect_apply(p, &mut b)?;
         c.insert("bisect".into(), b.to_value());
         Ok(())
@@ -323,8 +358,9 @@ pub fn auto_search(ctx: &Ctx, symptom: &str, settle: f64) {
             lk(&ctx.auto).history.push(hist(&b.testing, problem, &res, hung));
             bisect_answer(ctx, &p, !problem)?;
         }
-        let done = ctx.load_cfg().get("bisect").and_then(|b| b["done"].as_str().map(String::from));
-        match done {
+        let bs = ctx.load_cfg().get("bisect").cloned().unwrap_or(Value::Null);
+        match bs["done"].as_str() {
+            Some(d) if truthy(&bs["none"]) => status(ctx, d),
             Some(d) => status(ctx, &tr!("Виновник: {}", "Culprit: {}", d)),
             None => {
                 status(ctx, tr!("Остановлено, моды возвращены.", "Stopped, mods restored."));

@@ -61,6 +61,8 @@ pub fn import(p: &Paths, code: &str, apply: bool) -> R<Value> {
     let local: Vec<Value> = mod_list(p)?;
     let have: HashSet<String> = local.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect();
     let (mut order, mut state) = read_modstxt(p)?;
+    // "on" counts enabled.txt too, which mods.txt does not show
+    let is_on = |n: &String| local.iter().any(|m| m["name"].as_str() == Some(n) && m["kind"] == "lua" && m["on"] == true);
     let (mut on, mut off, mut missing) = (vec![], vec![], vec![]);
     for (n, w) in &wm {
         let w = w.as_bool().unwrap_or(false);
@@ -68,16 +70,18 @@ pub fn import(p: &Paths, code: &str, apply: bool) -> R<Value> {
             if w { missing.push(tr!("мод {}", "mod {}", n)); }
             continue;
         }
-        if state.get(n).copied().unwrap_or(false) != w {
+        if is_on(n) != w {
             if w { on.push(n.clone()) } else { off.push(n.clone()) }
             if !order.contains(n) { order.push(n.clone()); }
             state.insert(n.clone(), w);
+            if apply { set_enabled_txt(p, n, w)?; }
         }
     }
     for n in have.iter().filter(|n| !wm.contains_key(*n)) {
-        if state.get(n).copied().unwrap_or(false) {
+        if is_on(n) {
             off.push(n.clone());
             state.insert(n.clone(), false);
+            if apply { set_enabled_txt(p, n, false)?; }
         }
     }
     let lp = paks(p);
