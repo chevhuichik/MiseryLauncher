@@ -38,12 +38,12 @@ fn settings_of(p: &Paths, name: &str) -> Map<String, Value> {
 }
 
 pub fn export(p: &Paths) -> R<String> {
-    let (_, state) = read_modstxt(p)?;
     let mut mods = Map::new();
     let mut sets = Map::new();
-    for m in mod_list(p)? {
+    for m in mod_list(p)?.into_iter().filter(|m| m["kind"] != "pak") {
         let n = m["name"].as_str().unwrap_or_default().to_string();
-        mods.insert(n.clone(), json!(state.get(&n).copied().unwrap_or(false)));
+        if n == "LiveLua" { continue }                          // dev tool: never travels in a code
+        mods.insert(n.clone(), json!(m["on"] == true));          // "on" counts enabled.txt, mods.txt alone does not
         let s = settings_of(p, &n);
         if !s.is_empty() { sets.insert(n, Value::Object(s)); }
     }
@@ -66,6 +66,8 @@ pub fn import(p: &Paths, code: &str, apply: bool) -> R<Value> {
     let (mut on, mut off, mut missing) = (vec![], vec![], vec![]);
     for (n, w) in &wm {
         let w = w.as_bool().unwrap_or(false);
+        // libraries are never switched off by a code (mods just enabled need them); LiveLua is never switched on
+        if (SYSTEM.contains(&n.as_str()) && !w) || (n == "LiveLua" && w) { continue }
         if !have.contains(n) {
             if w { missing.push(tr!("мод {}", "mod {}", n)); }
             continue;
@@ -77,7 +79,7 @@ pub fn import(p: &Paths, code: &str, apply: bool) -> R<Value> {
             if apply { set_enabled_txt(p, n, w)?; }
         }
     }
-    for n in have.iter().filter(|n| !wm.contains_key(*n)) {
+    for n in have.iter().filter(|n| !wm.contains_key(*n) && !SYSTEM.contains(&n.as_str())) {
         if is_on(n) {
             off.push(n.clone());
             state.insert(n.clone(), false);

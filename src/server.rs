@@ -316,21 +316,12 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
         }
         "/api/profile/save" => {
             let name = q.s("name")?;
-            let st = read_modstxt(p)?.1;
-            let mut sets = Map::new();
-            for n in st.keys() {
-                if let Ok(cfg) = read_config(p, n) {
-                    let v: Map<String, Value> = cfg["fields"].as_array().into_iter().flatten()
-                        .filter_map(|f| Some((f["key"].as_str()?.to_string(), f["value"].clone()))).collect();
-                    if !v.is_empty() { sets.insert(n.clone(), Value::Object(v)); }
-                }
-            }
+            // a profile is a share code: mods (enabled.txt too), paks and settings, applied with the same rules
+            let code = crate::share::export(p)?;
             ctx.cfg_edit(|c| {
-                let on: Map<String, Value> = st.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-                let m: Map<String, Value> = [("mods".to_string(), Value::Object(on)), ("settings".to_string(), Value::Object(sets))].into_iter().collect();
                 let e = c.entry("profiles").or_insert_with(|| json!({}));
                 if let Value::Object(o) = e {
-                    o.insert(name, Value::Object(m));
+                    o.insert(name, json!(code));
                 }
                 Ok(())
             })?;
@@ -338,6 +329,9 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
         "/api/profile/load" => {
             let name = q.s("name")?;
             let prof = ctx.load_cfg().get("profiles").and_then(|v| v.get(&name)).cloned().ok_or_else(|| key_err(&name))?;
+            if let Some(code) = prof.as_str() {
+                return Ok(Some(crate::share::import(p, code, true)?));
+            }
             let (mut order, mut state) = read_modstxt(p)?;
             // old profiles were a bare {mod: on}; new ones are {mods, settings}
             let on = if prof.get("mods").is_some() { prof["mods"].clone() } else { prof.clone() };

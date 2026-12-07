@@ -994,6 +994,24 @@ fn enabled_txt_is_switched_by_search_and_share_code() {
 }
 
 #[test]
+fn share_code_keeps_libraries_and_carries_enabled_txt() {
+    let f = fx();
+    // sender: ModB on only through enabled.txt, no BPModLoaderMod in the code at all
+    put(&f.p.mods.join("ModB/enabled.txt"), "");
+    put(&f.p.modstxt, "ModA : 1\nModB : 0\nModC : 0\n");
+    let code = crate::share::export(&f.p).unwrap();
+    // receiver: library on, ModB off everywhere
+    fs::remove_file(f.p.mods.join("ModB/enabled.txt")).unwrap();
+    put(&f.p.modstxt, "BPModLoaderMod : 1\nModA : 0\nModB : 0\nModC : 1\n");
+    let r = crate::share::import(&f.p, &code, true).unwrap();
+    let st = read_modstxt(&f.p).unwrap().1;
+    assert_eq!(st.get("ModB"), Some(&true), "{}", r);
+    assert_eq!(st.get("ModA"), Some(&true));
+    assert_eq!(st.get("ModC"), Some(&false));
+    assert_eq!(st.get("BPModLoaderMod"), Some(&true), "a library must not be switched off: {}", r);
+}
+
+#[test]
 fn search_confirms_the_last_suspect_before_naming_it() {
     // the search narrows to ModB, but with only ModB on the problem is gone: a combination, not one mod
     let f = fx();
