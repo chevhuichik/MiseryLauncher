@@ -57,7 +57,41 @@ pub fn builds(p: &Paths) -> (String, Vec<String>) {
 
 pub fn builds_json(p: &Paths) -> Value {
     let (a, l) = builds(p);
-    json!({"active": a, "list": l})
+    // Lua mods a put-aside build has and the live set lacks: they can be copied over
+    let live: BTreeSet<String> = list_names(&p.mods).into_iter().map(|n| n.to_lowercase()).collect();
+    let take: serde_json::Map<String, Value> = l.iter().filter(|n| **n != a).map(|n| {
+        let m = broot(p).join(n).join("Mods");
+        let v: Vec<String> = list_names(&m).into_iter().filter(|x| m.join(x).is_dir() && !SYSTEM.contains(&x.as_str()) && !live.contains(&x.to_lowercase())).collect();
+        (n.clone(), json!(v))
+    }).collect();
+    json!({"active": a, "list": l, "take": take})
+}
+
+/// copy one Lua mod from a put-aside build into the live Mods folder and turn it on
+pub fn build_take(p: &Paths, build: &str, name: &str) -> R<()> {
+    let (active, list) = builds(p);
+    if build == active || !list.iter().any(|n| n == build) {
+        return Err(tr!("Сборка не найдена", "Build not found").into());
+    }
+    let name = check_name(name)?;
+    let src = broot(p).join(check_name(build)?).join("Mods").join(name);
+    let dst = p.mods.join(name);
+    if SYSTEM.contains(&name) || !src.is_dir() {
+        return Err(tr!("Мод не найден", "Mod not found").into());
+    }
+    if dst.exists() {
+        return Err(tr!("Такой мод уже есть", "This mod is already here").into());
+    }
+    if let Err(e) = copytree(&src, &dst) {
+        let _ = fs::remove_dir_all(&dst);
+        return Err(e2s(e));
+    }
+    let (mut order, mut state) = read_modstxt(p)?;
+    if !order.iter().any(|n| n == name) {
+        order.push(name.to_string());
+    }
+    state.insert(name.to_string(), true);
+    write_modstxt(p, &order, &state)
 }
 
 /// rename with a journal; undo() puts everything back in reverse order and removes directories the moves created
@@ -129,7 +163,11 @@ pub fn build_create(p: &Paths, name: &Value, base: &str) -> R<()> {
             for n in &keep {
                 copytree(&p.mods.join(n), &m.join(n)).map_err(e2s)?;
             }
-            let body: String = keep.iter().filter(|n| *n != "shared").map(|n| format!("{} : {}\n", n, if n == "BPModLoaderMod" { 1 } else { 0 })).collect();
+            // libraries keep the state they have now (an empty build with ModdingFramework off broke every mod in it);
+            // the loader is always on, LiveLua (runs any Lua from a file) always off
+            let (_, now) = read_modstxt(p).unwrap_or_default();
+            let on = |n: &str| n == "BPModLoaderMod" || (n != "LiveLua" && *now.get(n).unwrap_or(&false));
+            let body: String = keep.iter().filter(|n| *n != "shared").map(|n| format!("{} : {}\n", n, if on(n) { 1 } else { 0 })).collect();
             fs::write(m.join("mods.txt"), body).map_err(e2s)?;
         }
         Ok(())

@@ -58,7 +58,7 @@ pub fn state(ctx: &Ctx, p: &Paths) -> R<Value> {
     let a = lk(&ctx.auto);
     let auto = json!({"running": a.running, "status": a.status, "symptom": a.symptom, "history": a.history, "found": a.found});
     drop(a);
-    Ok(json!({"paths": p.json(), "mods": mod_list(p)?, "log": analyze(ctx, p), "crashes": crashes(p), "paks": paks(p).iter().map(Pak::json).collect::<Vec<_>>(),
+    Ok(json!({"paths": p.json(), "mods": crate::workshop::annotate(ctx, mod_list(p)?), "log": analyze(ctx, p), "crashes": crashes(p), "paks": paks(p).iter().map(Pak::json).collect::<Vec<_>>(),
               "running": ctx.game_running(), "profiles": profs, "bisect": bisect_state(ctx), "auto": auto,
               "runs": runs, "journal": jr, "suspects": suspects(ctx), "builds": builds_json(p), "vanilla": is_vanilla(p),
               "ue4ss": p.win64.join("dwmapi.dll").is_file(), "fork": diyagi_fork(p), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "lang": crate::i18n::code(), "langSet": crate::i18n::setting()}))
@@ -126,6 +126,8 @@ fn describe(url: &str, a: &Value) -> Option<String> {
         "/api/auto/start" => tr!("Запущен автопоиск виновника", "Auto search started").into(),
         "/api/share/import" if a.get("apply").map(truthy).unwrap_or(false) => tr!("Применён код от другого лаунчера", "Share code applied").into(),
         "/api/install/undo" => tr!("Откат установки {}", "Install {} undone", s("stamp")),
+        "/api/build/take" => tr!("Мод {} взят из сборки «{}»", "Mod {} taken from build \"{}\"", s("name"), s("build")),
+        "/api/mod/delete" => tr!("Удалён мод {} (в корзину)", "Mod {} deleted (to the trash)", s("name")),
         _ => return None,
     })
 }
@@ -281,6 +283,12 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             (ctx.hooks.launch)()?
         }
         "/api/workshop/sync" => return Ok(Some(crate::workshop::sync(ctx, p)?)),
+        "/api/build/take" => crate::builds::build_take(p, &q.s("build")?, &q.s("name")?)?,
+        "/api/clipboard" => return Ok(Some(json!({"text": crate::notify::clipboard_text()}))),
+        "/api/mod/delete" => {
+            let to = crate::workshop::delete_mod(ctx, p, &q.get("kind").map(py_str).unwrap_or_default(), &q.get("dir").map(py_str).unwrap_or_default(), &q.s("name")?)?;
+            return Ok(Some(json!({"trash": to})));
+        }
         "/api/open" => {
             let what = q.s("what")?;
             let t = if what != "config" {

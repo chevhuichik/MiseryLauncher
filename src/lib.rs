@@ -1,6 +1,7 @@
 pub mod builds;
 pub mod core;
 pub mod lint;
+pub mod notify;
 pub mod diag;
 pub mod i18n;
 pub mod install;

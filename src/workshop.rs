@@ -60,7 +60,8 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
         for src in walk_files(&item.join("MISERY")) {
             let Ok(rel) = src.strip_prefix(item) else { continue };
             // an item must not ship our backup name: on unsubscribe it would be "restored" and stay installed
-            if src.to_string_lossy().ends_with(".pre_workshop") { continue }
+            // Windows names ignore case and trailing dots/spaces: "x.PRE_WORKSHOP. " is the same file
+            if src.file_name().map_or(false, |n| n.to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase().ends_with(".pre_workshop")) { continue }
             let dst = p.game.join(rel);
             let st = stamp(&src);
             // copy what is missing or what the author changed since the last sync; local edits of unchanged files stay
@@ -141,4 +142,75 @@ pub fn sync_if_changed(ctx: &Ctx, p: &Paths) -> Option<Value> {
     let r = sync(ctx, p).ok()?;
     *last = Some(sig);
     Some(r)
+}
+
+/// Delete a mod from the launcher: it goes to MiseryBuilds/_trash/<time>/ (nothing is lost) and leaves mods.txt.
+/// A Workshop mod is refused: Steam would bring it back, the user has to unsubscribe.
+pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<String> {
+    if ctx.game_running() {
+        return Err(tr!("Закройте игру, потом удаляйте моды", "Close the game first, then delete mods").into());
+    }
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.contains("..") || name.starts_with('.') {
+        return Err(tr!("Плохое имя мода", "Bad mod name").into());
+    }
+    if SYSTEM.contains(&name) {
+        return Err(tr!("Системный мод не удаляется: от него зависят другие", "A system mod cannot be deleted: other mods depend on it").into());
+    }
+    let ws: Vec<String> = ctx.load_cfg().get("workshop").and_then(|v| v.as_object().cloned()).unwrap_or_default()
+        .values().flat_map(|v| recorded(v).into_iter().map(|x| x.0)).collect();
+    let trash = crate::builds::broot(p).join("_trash").join(crate::builds::stamp());
+    if kind == "pak" {
+        if ![".", "~mods", "LogicMods"].contains(&dir) {
+            return Err(tr!("Плохая папка пака", "Bad pak folder").into());
+        }
+        let root = p.paks.join(dir);
+        let files: Vec<PathBuf> = ["pak", "ucas", "utoc", "sig"].iter()
+            .flat_map(|e| [root.join(format!("{}.{}", name, e)), root.join(format!("{}.{}.off", name, e))]).filter(|f| f.is_file()).collect();
+        if files.is_empty() { return Err(tr!("Пак не найден", "Pak not found").into()) }
+        if files.iter().any(|f| f.strip_prefix(&p.game).map_or(false, |r| ws.iter().any(|w| w.trim_end_matches(".off") == rel_str(r).trim_end_matches(".off")))) {
+            return Err(tr!("Это пак из Мастерской Steam: отпишитесь от него в Steam", "This pak comes from the Steam Workshop: unsubscribe in Steam").into());
+        }
+        let to = trash.join("Paks").join(dir);
+        fs::create_dir_all(&to).map_err(e2s)?;
+        for f in files { fs::rename(&f, to.join(f.file_name().unwrap_or_default())).map_err(e2s)?; }
+    } else {
+        let src = p.mods.join(name);
+        if !src.is_dir() { return Err(tr!("Мод не найден", "Mod not found").into()) }
+        let prefix = format!("MISERY/Binaries/Win64/ue4ss/Mods/{}/", name);
+        if ws.iter().any(|w| w.starts_with(&prefix)) {
+            return Err(tr!("Это мод из Мастерской Steam: отпишитесь от него в Steam, лаунчер уберёт его сам", "This mod comes from the Steam Workshop: unsubscribe in Steam and the launcher removes it").into());
+        }
+        let to = trash.join("Mods");
+        fs::create_dir_all(&to).map_err(e2s)?;
+        fs::rename(&src, to.join(name)).map_err(e2s)?;
+        let (mut order, mut state) = read_modstxt(p)?;
+        if state.shift_remove(name).is_some() || order.contains(&name.to_string()) {
+            order.retain(|x| x != name);
+            write_modstxt(p, &order, &state)?;
+        }
+    }
+    Ok(path_str(&trash))
+}
+
+/// where each mod of the list came from: "workshop" (+ item id) when the last sync installed its files, else "manual"
+pub fn annotate(ctx: &Ctx, mods: Vec<Value>) -> Vec<Value> {
+    let cfg = ctx.load_cfg();
+    let items: Vec<(String, Vec<String>)> = cfg.get("workshop").and_then(|v| v.as_object()).map(|o| o.iter()
+        .map(|(id, v)| (id.clone(), recorded(v).into_iter().map(|x| x.0).collect())).collect()).unwrap_or_default();
+    mods.into_iter().map(|mut m| {
+        let name = m["name"].as_str().unwrap_or_default().to_string();
+        let owner = if m["kind"] == "pak" {
+            let dir = m["dir"].as_str().unwrap_or(".");
+            let base = if dir == "." { format!("MISERY/Content/Paks/{}.pak", name) } else { format!("MISERY/Content/Paks/{}/{}.pak", dir, name) };
+            items.iter().find(|(_, f)| f.iter().any(|r| r == &base)).map(|x| x.0.clone())
+        } else {
+            let prefix = format!("MISERY/Binaries/Win64/ue4ss/Mods/{}/", name);
+            items.iter().find(|(_, f)| f.iter().any(|r| r.starts_with(&prefix))).map(|x| x.0.clone())
+        };
+        if let Value::Object(o) = &mut m {
+            o.insert("src".into(), json!(if owner.is_some() { "workshop" } else { "manual" }));
+            if let Some(id) = owner { o.insert("wsid".into(), json!(id)); }
+        }
+        m
+    }).collect()
 }

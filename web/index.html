@@ -277,6 +277,7 @@ body.framed { grid-template-rows: 30px 1fr; } body.framed #tbar { display: flex;
   <label class="side-lbl" for="bsel" id="blbl"></label>
   <select id="bsel" class="sel"></select>
   <div class="spacer"></div>
+  <button class="btn" id="updnav" style="display:none" onclick="doUpdate()"></button>
   <button class="btn play" id="play"></button>
   <div class="status" id="status"></div>
 </aside>
@@ -330,9 +331,27 @@ async function api(path, body) {
 async function load(force) {
   let t; try { t = await (await fetch("/api/state")).text(); } catch { $("#status").textContent = T("нет связи с лаунчером", "launcher is not responding"); return; }
   if (t === raw && !force) return;
-  raw = t; S = JSON.parse(t);
+  raw = t; const prev = S; S = JSON.parse(t);
+  liveDiff(prev, S);
   if (S.lang && S.lang !== LANG) { LANG = S.lang; cat = ""; if (cfgMod) { CF = null; reloadCfg(); } }
   statics(); render();
+}
+// mods that appeared or went away since the last refresh (Workshop, a folder copied by hand, a delete):
+// a toast, and a Windows notification when the window is not in front
+function liveDiff(a, b) {
+  if (!a || !a.mods || !b.mods) return;
+  const key = m => m.kind + ":" + m.name, was = new Set(a.mods.map(key)), now = new Set(b.mods.map(key));
+  const add = b.mods.filter(m => !was.has(key(m))).map(m => m.name), gone = a.mods.filter(m => !now.has(key(m))).map(m => m.name);
+  const msg = [add.length ? T("Появились: ", "Added: ") + add.join(", ") : "", gone.length ? T("Убраны: ", "Removed: ") + gone.join(", ") : ""].filter(Boolean).join(". ");
+  if (msg) { toast(msg); if (document.hidden || !document.hasFocus()) winMsg("notify:" + T("Моды изменились", "Mods changed") + "|" + msg.slice(0, 250)); }
+  const up = b.update && b.update.latest, wasUp = a.update && a.update.latest;
+  if (up && up !== wasUp && (document.hidden || !document.hasFocus())) winMsg("notify:" + T("Обновление лаунчера", "Launcher update") + "|" + T("Доступна версия ", "Version available: ") + up);
+}
+async function delMod(name, kind, dir) {
+  const m = S.mods.find(x => x.name === name && x.kind === kind);
+  if (m && m.src === "workshop") return toast(T("Это мод из Мастерской: отпишись от него в Steam, лаунчер уберёт его сам", "This is a Workshop mod: unsubscribe in Steam and the launcher removes it"));
+  if (!await ask(T(`Удалить ${name}? Он уйдёт в корзину MiseryBuilds\_trash, вернуть можно оттуда.`, `Delete ${name}? It goes to MiseryBuilds\_trash, you can bring it back from there.`))) return;
+  closed(() => api("/api/mod/delete", { name, kind, dir: dir || "" }));
 }
 function modState(m) {
   const lg = S.log.mods[m.name];
@@ -352,6 +371,7 @@ function render() {
     <div class="row"><input type="text" id="gp" size="60" placeholder="C:\\Program Files (x86)\\Steam\\steamapps\\common\\MISERY"><button class="btn" onclick="api('/api/game',{path:$('#gp').value})">${T("Сохранить", "Save")}</button></div>`; return; }
   const bad = S.mods.filter(m => modState(m).cls === "err").length;
   $("#cntMods").textContent = S.mods.filter(m => m.on).length + "/" + S.mods.length;
+  const up = S.update && S.update.latest; $("#updnav").style.display = up ? "" : "none"; if (up) $("#updnav").textContent = T("Обновить до ", "Update to ") + up;
   $("#cntDiag").textContent = bad || "";
   $("#play").disabled = S.running; $("#play").textContent = S.running ? T("ИГРА ЗАПУЩЕНА", "GAME RUNNING") : T("ИГРАТЬ", "PLAY");
   $("#status").textContent = S.log.version ? "UE4SS " + S.log.version : (S.ue4ss ? T("UE4SS установлен", "UE4SS installed") : T("UE4SS не установлен", "UE4SS not installed"));
@@ -391,10 +411,10 @@ function row(m) {
   const st = modState(m), n = js(m.name);
   return `<div class="mrow ${st.cls}">
     <div class="sw ${m.on ? "on" : ""}" role="switch" tabindex="0" aria-checked="${m.on}" aria-label="${esc(m.name)}" onclick="toggle('${n}',${!m.on})" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();this.click()}"></div>
-    <div class="mtext"><div class="name">${esc(m.name)}${m.system ? ` <span class="tag amber">${T("система", "system")}</span>` : ""}</div><div class="desc">${esc(m.desc || T("Сторонний мод", "Third-party mod"))}</div>
+    <div class="mtext"><div class="name">${esc(m.name)}${m.system ? ` <span class="tag amber">${T("система", "system")}</span>` : ""} <span class="tag" title="${m.src === "workshop" ? T("Установлен из Мастерской Steam, предмет ", "Installed from the Steam Workshop, item ") + esc(m.wsid || "") : T("Поставлен вручную (архив, папка или лаунчер)", "Installed by hand (archive, folder or the launcher)")}">${m.src === "workshop" ? T("Мастерская", "Workshop") : T("вручную", "manual")}</span></div><div class="desc">${esc(m.desc || T("Сторонний мод", "Third-party mod"))}</div>
       ${st.err ? `<div class="err-line">${esc(st.err.slice(0, 200))}</div>` : ""}</div>
     ${st.tag[0] ? `<span class="tag ${st.tag[1]}">${st.tag[0]}</span>` : "<span></span>"}
-    <div class="tools">${m.config ? `<button class="mini" title="${T("Настройки мода", "Mod settings")}" onclick="openCfg('${n}')">${T("Настройки", "Settings")}</button>` : ""}
+    <div class="tools">${m.system ? "" : `<button class="mini" title="${T("Удалить мод (в корзину)", "Delete the mod (to the trash)")}" aria-label="${T("Удалить", "Delete")}" onclick="delMod('${n}','${m.kind}','${js(m.dir || "")}')">✕</button>`}${m.config ? `<button class="mini" title="${T("Настройки мода", "Mod settings")}" onclick="openCfg('${n}')">${T("Настройки", "Settings")}</button>` : ""}
       ${m.kind === "pak" ? "" : `<button class="mini" title="${T("Выше в порядке загрузки", "Earlier in load order")}" aria-label="${T("Выше", "Up")}" onclick="api('/api/move',{name:'${n}',dir:-1})">▲</button><button class="mini" title="${T("Ниже в порядке загрузки", "Later in load order")}" aria-label="${T("Ниже", "Down")}" onclick="api('/api/move',{name:'${n}',dir:1})">▼</button>`}</div></div>`;
 }
 function renderList() { const v = visible(), on = v.filter(m => m.on), off = v.filter(m => !m.on);
@@ -512,7 +532,8 @@ function Builds() {
       <button class="btn" onclick="const n=$('#bn').value.trim(); n&&closed(()=>api('/api/build/create',{name:n,base:$('#bb').value}).then(()=>{$('#bn').value='';toast(T('Сборка создана','Build created'))}))">${T("Создать", "Create")}</button></div></div>
     ${B.list.map(n => `<div class="mrow ${n === B.active ? "ok" : ""}"><div></div><div class="mtext"><div class="name">${esc(n)}</div><div class="desc">${n === B.active ? T("Включена сейчас: игра запустится с ней", "Active: the game starts with it") : T("Отложена, в ней ничего не меняется", "Put aside, nothing in it changes")}</div></div>
       ${n === B.active ? `<span class="tag green">${T("активна", "active")}</span>` : `<button class="btn" onclick="switchBuild('${js(n)}')">${T("Включить", "Switch")}</button>`}
-      <div class="tools">${n === B.active ? "" : `<button class="mini" onclick="ask(T('Удалить сборку ${js(n)} вместе с её модами? Это нельзя отменить.','Delete build ${js(n)} with its mods? This cannot be undone.')).then(o=>o&&closed(()=>api('/api/build/delete',{name:'${js(n)}'})))">${T("Удалить", "Delete")}</button>`}</div></div>`).join("")}`;
+      <div class="tools">${n === B.active ? "" : `<button class="mini" onclick="ask(T('Удалить сборку ${js(n)} вместе с её модами? Это нельзя отменить.','Delete build ${js(n)} with its mods? This cannot be undone.')).then(o=>o&&closed(()=>api('/api/build/delete',{name:'${js(n)}'})))">${T("Удалить", "Delete")}</button>`}</div></div>
+      ${((B.take || {})[n] || []).length ? `<div class="plate" style="margin:0 0 10px 40px"><div class="desc">${T("Моды, которых нет в текущей сборке:", "Mods the current build lacks:")}</div>${B.take[n].map(m => `<div class="row"><span>${esc(m)}</span><button class="mini" onclick="api('/api/build/take',{build:'${js(n)}',name:'${js(m)}'}).then(()=>toast(T('Мод взят и включён: ','Mod taken and on: ')+'${js(m)}'))">${T("Взять в текущую", "Take into current")}</button></div>`).join("")}</div>` : ""}`).join("")}`;
 }
 // ---------- diagnostics ----------
 function Diag() {
@@ -595,7 +616,7 @@ async function shareCopy() {
 }
 async function sharePaste() {
   let code = "";
-  try { code = await navigator.clipboard.readText(); } catch {}
+  try { code = (await (await fetch("/api/clipboard", { method: "POST", body: "{}" })).json()).text || ""; } catch {}   // no WebView2 "allow paste" prompt
   if (!code.trim().startsWith("MISERY1:")) { shareRes = `<p class="lead">${T("В буфере нет кода. Вставь его сюда:", "No code in the clipboard. Paste it here:")}</p><textarea id="sharein" style="width:100%;height:80px"></textarea><div class="row"><button class="btn" onclick="shareCheck($('#sharein').value)">${T("Проверить", "Check")}</button></div>`; return render(); }
   shareCheck(code);
 }

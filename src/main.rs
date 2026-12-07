@@ -68,7 +68,8 @@ fn main() {
         let _ = misery_launcher::workshop::sync(&ctx, &p); // pick up new subscriptions before the user starts the game
     }
     if server::auto_check(&ctx) {
-        thread::spawn(|| { let _ = misery_launcher::update::check(); }); // errors stay silent at launch
+        // at launch, then every 30 min while the launcher is open: the sidebar shows "Update to X" (errors stay silent)
+        thread::spawn(|| loop { let _ = misery_launcher::update::check(); thread::sleep(Duration::from_secs(1800)); });
     }
     let event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -94,6 +95,11 @@ fn main() {
             return;
         }
         *flow = if closing { ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1)) } else { ControlFlow::Wait };
+        if let Event::LoopDestroyed = event {
+            use tao::platform::windows::WindowExtWindows;
+            misery_launcher::notify::remove(window.hwnd() as isize);   // no ghost icon in the tray
+            return;
+        }
         let close = match &event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => true,
             Event::UserEvent(m) => {
@@ -101,6 +107,12 @@ fn main() {
                     "drag" => { let _ = window.drag_window(); }
                     "min" => window.set_minimized(true),
                     "max" => window.set_maximized(!window.is_maximized()),
+                    // "notify:<title>|<text>" from the page: a Windows notification (tray balloon)
+                    n if n.starts_with("notify:") => {
+                        use tao::platform::windows::WindowExtWindows;
+                        let (t, x) = n[7..].split_once('|').unwrap_or(("MISERY", &n[7..]));
+                        misery_launcher::notify::show(window.hwnd() as isize, t, x);
+                    }
                     _ => {}
                 }
                 m == "close"

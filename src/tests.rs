@@ -154,6 +154,20 @@ fn build_round_trip_restores_every_byte() {
 }
 
 #[test]
+fn build_take_copies_one_mod() {
+    let f = with_build("clean");
+    put(&broot(&f.p).join("Other/Mods/Extra/Scripts/main.lua"), "x");
+    assert_eq!(crate::builds::builds_json(&f.p)["take"]["Other"], json!(["Extra"]));
+    crate::builds::build_take(&f.p, "Other", "Extra").unwrap();
+    assert!(f.p.mods.join("Extra/Scripts/main.lua").is_file());
+    assert!(broot(&f.p).join("Other/Mods/Extra").is_dir(), "source kept");
+    assert_eq!(read_modstxt(&f.p).unwrap().1.get("Extra"), Some(&true));
+    assert!(crate::builds::build_take(&f.p, "Other", "Extra").is_err());
+    assert!(crate::builds::build_take(&f.p, "Other", "..").is_err());
+    assert!(crate::builds::build_take(&f.p, "Main", "Extra").is_err());
+}
+
+#[test]
 fn build_names_are_validated() {
     let f = with_build("clean");
     put(&broot(&f.p).join("_saves/x/slot.sav"), "keep");
@@ -821,11 +835,29 @@ fn workshop_sync_copies_and_cleans() {
     // an item that ships a fake backup leaves nothing behind after unsubscribe
     put(&ws.join("6").join(m).join("Evil/Scripts/main.lua"), "evil");
     put(&ws.join("6").join(m).join("Evil/Scripts/main.lua.pre_workshop"), "evil kept");
+    put(&ws.join("6").join(m).join("Evil/Scripts/b.lua.PRE_WORKSHOP"), "evil kept");
     crate::workshop::sync(&ctx, &p).unwrap();
     assert!(!p.mods.join("Evil/Scripts/main.lua.pre_workshop").exists());
+    assert!(!p.mods.join("Evil/Scripts/b.lua.PRE_WORKSHOP").exists());
     fs::remove_dir_all(ws.join("6")).unwrap();
     crate::workshop::sync(&ctx, &p).unwrap();
     assert!(!p.mods.join("Evil/Scripts/main.lua").exists());
+    // delete from the launcher: a hand-installed mod goes to the trash and leaves mods.txt; Workshop and system mods are refused
+    put(&p.mods.join("Hand/Scripts/main.lua"), "hand");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    put(&ws.join("7").join(m).join("Ws/Scripts/main.lua"), "ws");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    let list = crate::workshop::annotate(&ctx, mod_list(&p).unwrap());
+    let src = |n: &str| list.iter().find(|x| x["name"] == n).map(|x| x["src"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+    assert_eq!(src("Ws"), "workshop");
+    assert_eq!(src("Hand"), "manual");
+    assert!(crate::workshop::delete_mod(&ctx, &p, "lua", "", "Ws").is_err());
+    assert!(crate::workshop::delete_mod(&ctx, &p, "lua", "", "BPModLoaderMod").is_err());
+    assert!(crate::workshop::delete_mod(&ctx, &p, "lua", "", "../x").is_err());
+    let to = crate::workshop::delete_mod(&ctx, &p, "lua", "", "Hand").unwrap();
+    assert!(!p.mods.join("Hand").exists());
+    assert!(std::path::Path::new(&to).join("Mods/Hand/Scripts/main.lua").is_file());
+    assert!(!read_modstxt(&p).unwrap().0.contains(&"Hand".to_string()));
     // live: the UI refresh picks up a subscribe at once, does nothing while nothing changed, waits while the game runs
     put(&ws.join("3").join(m).join("Rain/Scripts/main.lua"), "rain");
     assert!(crate::workshop::sync_if_changed(&ctx, &p).is_some());
