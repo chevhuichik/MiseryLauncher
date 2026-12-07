@@ -818,6 +818,14 @@ fn workshop_sync_copies_and_cleans() {
     assert_eq!(fs::read_to_string(p.mods.join("Fog/Scripts/main.lua")).unwrap(), "fog by hand");
     assert!(!p.mods.join("Fog/Scripts/main.lua.pre_workshop").exists());
     assert!(read_modstxt(&p).unwrap().0.contains(&"Fog".to_string()));
+    // an item that ships a fake backup leaves nothing behind after unsubscribe
+    put(&ws.join("6").join(m).join("Evil/Scripts/main.lua"), "evil");
+    put(&ws.join("6").join(m).join("Evil/Scripts/main.lua.pre_workshop"), "evil kept");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert!(!p.mods.join("Evil/Scripts/main.lua.pre_workshop").exists());
+    fs::remove_dir_all(ws.join("6")).unwrap();
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert!(!p.mods.join("Evil/Scripts/main.lua").exists());
     // live: the UI refresh picks up a subscribe at once, does nothing while nothing changed, waits while the game runs
     put(&ws.join("3").join(m).join("Rain/Scripts/main.lua"), "rain");
     assert!(crate::workshop::sync_if_changed(&ctx, &p).is_some());

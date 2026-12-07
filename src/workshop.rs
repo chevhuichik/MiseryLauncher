@@ -59,6 +59,8 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
         let mut files = Map::new();
         for src in walk_files(&item.join("MISERY")) {
             let Ok(rel) = src.strip_prefix(item) else { continue };
+            // an item must not ship our backup name: on unsubscribe it would be "restored" and stay installed
+            if src.to_string_lossy().ends_with(".pre_workshop") { continue }
             let dst = p.game.join(rel);
             let st = stamp(&src);
             // copy what is missing or what the author changed since the last sync; local edits of unchanged files stay
