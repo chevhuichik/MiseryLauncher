@@ -763,6 +763,7 @@ fn workshop_sync_copies_and_cleans() {
     put(&ws.join("2").join(m).join("Snow/config.ini"), "a=1");
     put(&ws.join("2/MISERY/Content/Paks/z_Snow_P.pak"), "pak");
     put(&p.mods.join("Snow/config.ini"), "a=user");
+    put(&p.mods.join("shared/MiseryKit.lua"), "old kit from a zip");   // first subscribe must replace it
     let cfg = t.path().join("s.json");
     put(&cfg, "{}");
     let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -807,6 +808,28 @@ fn workshop_sync_copies_and_cleans() {
     assert!(!p.mods.join("Snow/Scripts/main.lua").exists());
     assert!(p.mods.join("shared/MiseryKit.lua").is_file());
     assert_eq!(read_modstxt(&p).unwrap().0, vec!["Old"]);
+    // a mod installed by hand, then subscribed: the Workshop copy wins, unsubscribe brings the hand-installed one back
+    put(&p.mods.join("Fog/Scripts/main.lua"), "fog by hand");
+    put(&ws.join("5").join(m).join("Fog/Scripts/main.lua"), "fog workshop");
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("Fog/Scripts/main.lua")).unwrap(), "fog workshop");
+    fs::remove_dir_all(ws.join("5")).unwrap();
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("Fog/Scripts/main.lua")).unwrap(), "fog by hand");
+    assert!(!p.mods.join("Fog/Scripts/main.lua.pre_workshop").exists());
+    assert!(read_modstxt(&p).unwrap().0.contains(&"Fog".to_string()));
+    // live: the UI refresh picks up a subscribe at once, does nothing while nothing changed, waits while the game runs
+    put(&ws.join("3").join(m).join("Rain/Scripts/main.lua"), "rain");
+    assert!(crate::workshop::sync_if_changed(&ctx, &p).is_some());
+    assert!(p.mods.join("Rain/Scripts/main.lua").is_file());
+    assert!(crate::workshop::sync_if_changed(&ctx, &p).is_none());
+    running.store(true, Ordering::SeqCst);
+    fs::remove_dir_all(ws.join("3")).unwrap();
+    assert!(crate::workshop::sync_if_changed(&ctx, &p).is_none());
+    assert!(p.mods.join("Rain/Scripts/main.lua").is_file());
+    running.store(false, Ordering::SeqCst);
+    assert!(crate::workshop::sync_if_changed(&ctx, &p).is_some());
+    assert!(!p.mods.join("Rain/Scripts/main.lua").exists());
 }
 
 #[test]

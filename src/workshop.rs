@@ -13,6 +13,13 @@ pub fn content_dir(p: &Paths) -> Option<PathBuf> {
     Some(p.game.parent()?.parent()?.join("workshop").join("content").join(APP_ID.to_string()))
 }
 
+/// where a file installed before the subscription waits while the Workshop copy is in place
+fn pre_path(f: &Path) -> PathBuf {
+    let mut s = f.as_os_str().to_os_string();
+    s.push(".pre_workshop");
+    PathBuf::from(s)
+}
+
 fn rel_str(r: &Path) -> String {
     r.to_string_lossy().replace('\\', "/")
 }
@@ -55,10 +62,15 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
             let dst = p.game.join(rel);
             let st = stamp(&src);
             // copy what is missing or what the author changed since the last sync; local edits of unchanged files stay
-            let changed = old.get(&rel_str(rel)).and_then(|v| v.as_str()).map_or(false, |o| o != st);
+            // a file this item never installed before (first subscribe) replaces what was there: an older copy from a zip
+            // (friend: old shared/MiseryKit.lua kept, new MiseryMenu crashed on every click). 0.0.3 records (no stamp) stay as they were
+            let changed = match old.get(&rel_str(rel)) { None => true, Some(v) => v.as_str().map_or(false, |o| o != st) };
             let user_cfg = matches!(dst.file_name().and_then(|e| e.to_str()), Some("config.ini"));
             if !dst.is_file() || (changed && !user_cfg) {
                 if let Some(d) = dst.parent() { fs::create_dir_all(d).map_err(e2s)?; }
+                // the same mod was already installed by hand: keep that copy, an unsubscribe puts it back
+                let pre = pre_path(&dst);
+                if dst.is_file() && !old.contains_key(&rel_str(rel)) && !pre.exists() { fs::rename(&dst, &pre).map_err(e2s)?; }
                 copy2(&src, &dst).map_err(e2s)?;
                 copied += 1;
             }
@@ -77,6 +89,11 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
         let rel = rel.as_str();
         if keep.contains(rel) || rel.contains("..") || !rel.starts_with("MISERY/") { continue }
         let dst = p.game.join(rel);
+        let pre = pre_path(&dst);
+        if pre.is_file() {
+            if fs::rename(&pre, &dst).is_err() { let _ = fs::remove_file(&dst).and_then(|_| fs::rename(&pre, &dst)); }
+            continue;                                               // the user's own copy is back: the mod stays
+        }
         if dst.is_file() && fs::remove_file(&dst).is_ok() {
             removed += 1;
         }
@@ -101,4 +118,25 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     }
     ctx.cfg_edit(|c| { c.insert("workshop".into(), Value::Object(now)); Ok(()) })?;
     Ok(json!({"items": items.len(), "copied": copied, "removed": removed}))
+}
+
+/// what the Workshop folder holds now (item ids, file names, sizes, mtimes): changes when Steam adds, updates or removes an item
+fn signature(p: &Paths) -> String {
+    let Some(root) = content_dir(p) else { return String::new() };
+    let mut v: Vec<String> = walk_files(&root).iter().map(|f| format!("{}={}", rel_str(f.strip_prefix(&root).unwrap_or(f)), stamp(f))).collect();
+    v.sort();
+    v.join("|")
+}
+
+static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// called on every UI refresh: a subscribe / unsubscribe in Steam shows up in the launcher without a restart.
+/// While the game runs sync refuses; the signature is not stored, so it runs again once the game is closed.
+pub fn sync_if_changed(ctx: &Ctx, p: &Paths) -> Option<Value> {
+    let sig = signature(p);
+    let mut last = LAST.lock().ok()?;
+    if last.as_deref() == Some(sig.as_str()) { return None }
+    let r = sync(ctx, p).ok()?;
+    *last = Some(sig);
+    Some(r)
 }

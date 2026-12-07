@@ -505,7 +505,7 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
                 ctx.ping();
                 return match ctx.paths() {
                     None => send_json(req, 200, &json!({"noGame": true, "lang": crate::i18n::code(), "langSet": crate::i18n::setting()})),
-                    Some(p) => match state(ctx, &p) {
+                    Some(p) => match { crate::workshop::sync_if_changed(ctx, &p); state(ctx, &p) } {
                         Ok(v) => send_json(req, 200, &v),
                         Err(e) => send_json(req, 500, &json!({"error": e})),
                     },
