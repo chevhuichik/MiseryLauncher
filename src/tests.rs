@@ -734,3 +734,17 @@ fn language_setting_is_saved_and_reported() {
     assert_eq!(ctx.load_cfg()["lang"], "auto");
     assert_eq!(crate::i18n::norm("en"), "en");
 }
+
+#[test]
+fn local_host_only() {
+    use crate::server::{local_host, local_origin};
+    assert!(local_host(Some("127.0.0.1:5123")) && local_host(Some("localhost:5123")));
+    assert!(!local_host(Some("evil.example:5123")) && !local_host(None));
+    assert!(local_origin("http://127.0.0.1:5123"));
+    assert!(!local_origin("http://evil.example:5123") && !local_origin("https://127.0.0.1.evil.example"));
+}
+
+#[test]
+fn lua_values_cannot_inject_code() {
+    assert_eq!(lua_escape("a\"b\\c\nd"), r#"a\"b\\c\nd"#);
+}

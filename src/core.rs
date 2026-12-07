@@ -1024,6 +1024,21 @@ pub fn reset_config(p: &Paths, name: &str) -> R<()> {
 
 pub fn has_defaults(p: &Paths, name: &str) -> bool { defaults_of(p, name).is_some() }
 
+pub(crate) fn lua_escape(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '"' => o.push_str("\\\""),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            c if c.is_control() => o.push_str(&format!("\\{}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
 pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()> {
     let f = find_cfg(p, name).ok_or("expected str, bytes or os.PathLike object, not NoneType")?;
     let ext = ext_of(&f);
@@ -1054,9 +1069,12 @@ pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()>
                         let nv = if matches!(v, Value::Bool(_)) || old.as_str() == "true" || old.as_str() == "false" {
                             (if is_one_of(v, &["true"]) { "true" } else { "false" }).to_string()
                         } else if old.as_str().starts_with('"') || old.as_str().starts_with('\'') {
-                            format!("\"{}\"", py_str(v))
+                            format!("\"{}\"", lua_escape(&py_str(v)))
                         } else {
-                            py_str(v)
+                            // an unquoted value is a number: anything else would land in the mod as Lua code
+                            let f = py_float(v)?;
+                            if !f.is_finite() { return Err(format!("{}: not a number", &m[2])); }
+                            f.to_string()
                         };
                         *l = format!("{}{}{}", &l[..old.start()], nv, &l[old.end()..]);
                     }
@@ -1072,6 +1090,7 @@ pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()>
                             Value::Bool(false) => "false".to_string(),
                             o => py_str(o),
                         };
+                        if vs.chars().any(|c| c.is_control()) { return Err(format!("{}: control characters are not allowed", k)); }
                         *l = format!("{}{}{}", &l[..i + 1], if l[..i].ends_with(' ') { " " } else { "" }, vs);
                     }
                 }

@@ -464,8 +464,18 @@ fn header(req: &Request, name: &str) -> Option<String> {
     req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string())
 }
 
+fn host_name(netloc: &str) -> &str { netloc.rsplit_once(':').map_or(netloc, |x| x.0) }
+pub(crate) fn local_host(h: Option<&str>) -> bool { matches!(h.map(host_name), Some("127.0.0.1") | Some("localhost")) }
+pub(crate) fn local_origin(o: &str) -> bool {
+    o.strip_prefix("http://").map_or(false, |rest| !rest.contains('/') && local_host(Some(rest)))
+}
+
 fn handle(ctx: &Arc<Ctx>, mut req: Request) {
     let url = req.url().split('?').next().unwrap_or("/").to_string();
+    // DNS rebinding: a foreign site resolved to 127.0.0.1 still sends its own name as Host
+    if !local_host(header(&req, "Host").as_deref()) || header(&req, "Origin").filter(|o| !o.is_empty()).map_or(false, |o| !local_origin(&o)) {
+        return send_json(req, 403, &json!({"error": "forbidden"}));
+    }
     match req.method() {
         Method::Get => {
             if url == "/api/state" {
@@ -486,13 +496,6 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
             }
         }
         Method::Post => {
-            // another website posting to localhost
-            if let Some(o) = header(&req, "Origin").filter(|o| !o.is_empty()) {
-                let netloc = o.split_once("://").map(|x| x.1).unwrap_or(&o).split('/').next().unwrap_or("").to_string();
-                if Some(netloc) != header(&req, "Host") {
-                    return send_json(req, 403, &json!({"error": "forbidden"}));
-                }
-            }
             let mut body = vec![];
             let _ = req.as_reader().read_to_end(&mut body);
             if url == "/api/install" {
