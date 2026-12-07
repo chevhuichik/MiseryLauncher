@@ -1,0 +1,191 @@
+// Mod install. A pak goes to Paks/~mods (or LogicMods); an archive (zip/7z, unpacked with Windows tar) is searched
+// for UE4SS mod folders. Replaced files move to MiseryBuilds/_replaced/<time>/ with a manifest.json for undo().
+// An update keeps the user's values for settings that still exist.
+use crate::builds::{broot, stamp};
+use crate::core::*;
+use crate::tr;
+use crate::util::*;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+
+const PAK: [&str; 3] = ["pak", "utoc", "ucas"];
+const KEEP: usize = 20;
+
+fn ext(f: &Path) -> String {
+    f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+fn stem(f: &Path) -> String {
+    f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// "Foo_v1.2_P" and "Foo-2.0_P" both give "foo_p": version tags dropped, so a new version finds the old one
+pub fn pak_key(stem: &str) -> String {
+    let re = Regex::new(r"(?i)[ _\-.]?v\d+(?:[._]\d+)*|[ _\-]\d+(?:[._]\d+)+").unwrap();
+    re.replace_all(stem, "").to_lowercase()
+}
+
+fn new_root(p: &Paths, base: &str) -> (PathBuf, String) {
+    let d = broot(p).join("_replaced");
+    let mut st = base.to_string();
+    let mut i = 2;
+    while d.join(&st).exists() {
+        st = format!("{}_{}", base, i);
+        i += 1;
+    }
+    (d.join(&st), st)
+}
+
+struct Tx<'a> {
+    p: &'a Paths,
+    root: PathBuf,
+    added: Vec<String>,
+    backed: Vec<String>,
+}
+
+impl Tx<'_> {
+    fn rel(&self, f: &Path) -> String {
+        f.strip_prefix(&self.p.game).unwrap_or(f).to_string_lossy().replace('\\', "/")
+    }
+    fn move_away(&mut self, dst: &Path) -> R<()> {
+        let r = self.rel(dst);
+        let b = self.root.join(&r);
+        fs::create_dir_all(b.parent().unwrap()).map_err(e2s)?;
+        fs::rename(dst, &b).map_err(e2s)?;
+        self.backed.push(r);
+        Ok(())
+    }
+    fn put(&mut self, src: &Path, dst: &Path) -> R<()> {
+        if dst.exists() {
+            self.move_away(dst)?;
+        }
+        if src.is_dir() { copytree(src, dst) } else { fs::create_dir_all(dst.parent().unwrap()).and_then(|_| copy2(src, dst)) }.map_err(e2s)?;
+        self.added.push(self.rel(dst));
+        Ok(())
+    }
+    /// a pak: also moves older versions of it (same pak_key, other stem) out of the folder
+    fn put_pak(&mut self, src: &Path, dir: &Path) -> R<()> {
+        let (s, key) = (stem(src), pak_key(&stem(src)));
+        for f in fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default() {
+            if f.is_file() && PAK.contains(&ext(&f).as_str()) && stem(&f) != s && pak_key(&stem(&f)) == key {
+                self.move_away(&f)?;
+            }
+        }
+        self.put(src, &dir.join(src.file_name().unwrap()))
+    }
+}
+
+pub fn install(p: &Paths, name: &str, data: &[u8], keep: bool) -> R<(Vec<String>, String)> {
+    let name = Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).ok_or(tr!("нет имени файла", "no file name"))?;
+    let (root, st) = new_root(p, &stamp());
+    let mut tx = Tx { p, root, added: vec![], backed: vec![] };
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = std::env::temp_dir().join(format!("misery_install_{}_{}_{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst), st));
+    fs::create_dir_all(&tmp).map_err(e2s)?;
+    let res = run(&mut tx, &name, data, &tmp, keep);
+    let _ = fs::remove_dir_all(&tmp);
+    if !tx.added.is_empty() || !tx.backed.is_empty() {
+        fs::create_dir_all(&tx.root).map_err(e2s)?;
+        fs::write(tx.root.join("manifest.json"), json!({"file": name, "added": tx.added, "backed": tx.backed}).to_string()).map_err(e2s)?;
+    }
+    prune(p);
+    res.map(|d| (d, st))
+}
+
+fn run(tx: &mut Tx, name: &str, data: &[u8], tmp: &Path, keep: bool) -> R<Vec<String>> {
+    let p = tx.p;
+    let file = tmp.join(name);
+    fs::write(&file, data).map_err(e2s)?;
+    if PAK.contains(&ext(&file).as_str()) {
+        tx.put_pak(&file, &p.paks.join("~mods"))?;
+        return Ok(vec![tr!("пак {}", "pak {}", name)]);
+    }
+    let x = tmp.join("x");
+    fs::create_dir_all(&x).map_err(e2s)?;
+    let tar = std::env::var("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("tar.exe")).unwrap_or_else(|_| "tar".into());
+    let ok = std::process::Command::new(tar).arg("-xf").arg(&file).arg("-C").arg(&x).creation_flags(0x0800_0000).status().map(|s| s.success()).unwrap_or(false);
+    if !ok {
+        return Err(tr!("не удалось распаковать {} (нужен zip, 7z, pak)", "could not unpack {} (zip, 7z or pak expected)", name));
+    }
+    let files = walk_files(&x);
+    let mut mods: Vec<PathBuf> = files.iter().filter_map(|f| {
+        let s = f.strip_prefix(&x).ok()?.to_string_lossy().replace('\\', "/").to_lowercase();
+        (s.ends_with("scripts/main.lua") || s.ends_with("dlls/main.dll")).then(|| f.parent()?.parent().map(Path::to_path_buf)).flatten()
+    }).collect();
+    mods.sort();
+    mods.dedup();
+    let mut done = vec![];
+    let (mut order, mut state) = read_modstxt(p)?;
+    for d in &mods {
+        // a mod packed without its own folder takes the archive's name
+        let n = if d == &x { stem(Path::new(name)) } else { d.file_name().unwrap().to_string_lossy().into_owned() };
+        let old: Map<String, Value> = if !keep { Map::new() } else { read_config(p, &n).ok().map(|c| c["fields"].as_array().into_iter().flatten()
+            .filter_map(|f| Some((f["key"].as_str()?.to_string(), f["value"].clone()))).collect()).unwrap_or_default() };
+        tx.put(d, &p.mods.join(&n))?;
+        // an archive shipping only config.default.ini: make config.ini from it, else the old values landed in the default
+        let md = p.mods.join(&n);
+        if keep && !old.is_empty() && !md.join("config.ini").exists() && md.join("config.default.ini").is_file() {
+            let _ = fs::copy(md.join("config.default.ini"), md.join("config.ini"));
+        }
+        // only keys the new version still has are written; the new file's own extra keys keep their defaults
+        let kept = !old.is_empty() && find_cfg(p, &n).is_some() && write_config(p, &n, &old).is_ok();
+        if !order.contains(&n) { order.push(n.clone()); }
+        state.insert(n.clone(), true);
+        done.push(tr!("мод {}{}", "mod {}{}", n, if kept { tr!(" (настройки сохранены)", " (settings kept)") } else { "" }));
+    }
+    if !mods.is_empty() { write_modstxt(p, &order, &state)?; }
+    // Mods/shared libs: file by file, the folder also holds other mods' libs
+    for f in files.iter().filter(|f| !mods.iter().any(|d| f.starts_with(d))) {
+        let s = f.strip_prefix(&x).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        if let Some(i) = s.to_lowercase().find("mods/shared/") {
+            let rel = &s[i + "mods/shared/".len()..];
+            if rel.is_empty() { continue; }
+            tx.put(f, &p.mods.join("shared").join(rel))?;
+            done.push(tr!("библиотека {}", "library {}", rel));
+        }
+    }
+    for f in files.iter().filter(|f| PAK.contains(&ext(f).as_str()) && !mods.iter().any(|d| f.starts_with(d))) {
+        let logic = f.to_string_lossy().to_lowercase().contains("logicmods");
+        tx.put_pak(f, &p.paks.join(if logic { "LogicMods" } else { "~mods" }))?;
+        done.push(tr!("пак {}", "pak {}", f.file_name().unwrap().to_string_lossy()));
+    }
+    if done.is_empty() { Err(tr!("в {} нет ни UE4SS-мода, ни pak-файла", "{} has neither a UE4SS mod nor a pak file", name)) } else { Ok(done) }
+}
+
+/// put back what an install replaced and move away what it added (to a new _replaced entry, nothing is deleted)
+pub fn undo(p: &Paths, st: &str) -> R<()> {
+    if st.is_empty() || st.contains(['/', '\\', '.']) {
+        return Err("bad name".into());
+    }
+    let root = broot(p).join("_replaced").join(st);
+    let text = fs::read_to_string(root.join("manifest.json")).map_err(|_| tr!("эту установку уже откатили или её копия удалена", "this install was already undone or its backup is gone").to_string())?;
+    let m: Value = serde_json::from_str(&text).map_err(e2s)?;
+    let list = |k: &str| m[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
+    let (r2, _) = new_root(p, &format!("{}_undo", stamp()));
+    let mut tx = Tx { p, root: r2, added: vec![], backed: vec![] };
+    for r in list("added") {
+        let f = p.game.join(&r);
+        if f.exists() { tx.move_away(&f)?; }
+    }
+    for r in list("backed") {
+        let (b, f) = (root.join(&r), p.game.join(&r));
+        if b.exists() && !f.exists() {
+            fs::create_dir_all(f.parent().unwrap()).map_err(e2s)?;
+            fs::rename(&b, &f).map_err(e2s)?;
+        }
+    }
+    fs::remove_file(root.join("manifest.json")).map_err(e2s) // undone: can't be undone twice
+}
+
+fn prune(p: &Paths) {
+    let d = broot(p).join("_replaced");
+    let mut v: Vec<PathBuf> = fs::read_dir(&d).map(|r| r.flatten().map(|e| e.path()).filter(|x| x.is_dir()).collect()).unwrap_or_default();
+    v.sort();
+    let n = v.len().saturating_sub(KEEP);
+    for x in &v[..n] {
+        let _ = fs::remove_dir_all(x);
+    }
+}

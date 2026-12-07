@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FGenericCrashContext>
+<RuntimeProperties>
+<CrashGUID>UECC-Windows-FIXTURE_0000</CrashGUID>
+<CrashType>Crash</CrashType>
+<ErrorMessage>Unhandled Exception: EXCEPTION_ACCESS_VIOLATION reading address 0x0000000000000008</ErrorMessage>
+<CallStack></CallStack>
+<PCallStack>
+
+UE4SS                  0x00007ffeeb520000 + afddca
+UE4SS                  0x00007ffeeb520000 + 300bd4
+UE4SS                  0x00007ffeeb520000 + c7c98e
+UE4SS                  0x00007ffeeb520000 + c7bb7a
+UE4SS                  0x00007ffeeb520000 + c8765b
+UE4SS                  0x00007ffeeb520000 + c8c351
+UE4SS                  0x00007ffeeb520000 + c7c98e
+UE4SS                  0x00007ffeeb520000 + c7bb90
+UE4SS                  0x00007ffeeb520000 + c8765b
+UE4SS                  0x00007ffeeb520000 + b513d3
+MISERY-Win64-Shipping  0x00007ff7922e0000 + 3da1cf4
+MISERY-Win64-Shipping  0x00007ff7922e0000 + 5f36c42
+KERNEL32               0x00007ff816bd0000 + 2dda7
+</PCallStack>
+<PCallStackHash>HASH_PLACEHOLDER</PCallStackHash>
+</RuntimeProperties>
+<Threads><Thread><CallStack>ntdll                  0x00007ff818410000 + 166464
+KERNELBASE             0x00007ff815800000 + 1427f
+</CallStack></Thread></Threads>
+</FGenericCrashContext>

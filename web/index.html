@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MISERY</title>
+<style>
+@font-face { font-family: Stencil; src: url(fonts/Capture_it.ttf), local("Impact"); }
+@font-face { font-family: Old; src: url(fonts/Oldtimer-GOPpg.ttf), local("Georgia"); }
+:root { --ink: #d8d4cb; --dim: #8d877c; --red: #b8281c; --green: #7fb35a; --amber: #c9952f; --line: #3a3631; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #0d0c0b; color: var(--ink); font: 15px/1.35 Old, Georgia, serif; overflow: hidden; }
+body { display: grid; grid-template-columns: 300px 1fr; }
+::selection { background: var(--red); }
+aside { background: url(img/T_IngameMenu_1.png) center/100% 100%; padding: 34px 28px; display: flex; flex-direction: column; gap: 6px; }
+.logo { font: 54px/1 Stencil; letter-spacing: 3px; color: #e6e1d6; text-shadow: 0 2px 0 #000; }
+.sub { color: var(--dim); margin: 2px 0 26px; font-size: 13px; letter-spacing: 1px; }
+nav button, .btn { font: 17px Stencil; letter-spacing: 1px; color: var(--ink); background: url(img/T_IngameMenu_5.png) center/100% 100%;
+  border: 0; height: 42px; padding: 0 16px; text-align: left; cursor: pointer; filter: brightness(.85); transition: filter .12s, transform .12s; }
+nav button:hover, .btn:hover { filter: brightness(1.15); }
+nav button:active, .btn:active { transform: translateY(1px); }
+nav button.on { color: #fff; filter: brightness(1.25); box-shadow: inset 4px 0 0 var(--red); }
+nav button .cnt { float: right; font: 13px Old; color: var(--red); }
+.spacer { flex: 1; }
+.play { height: 70px; font-size: 30px; text-align: center; color: #fff; background: url(img/T_ButtonBorderUI.png) center/100% 100%; filter: none; }
+.play:hover { filter: brightness(1.2) sepia(.4) hue-rotate(-20deg) saturate(2); }
+.play[disabled] { opacity: .5; cursor: default; filter: grayscale(1); }
+.status { font-size: 13px; color: var(--dim); text-align: center; margin-top: 6px; min-height: 18px; }
+main { padding: 28px 32px; overflow: auto; }
+h1 { font: 34px Stencil; letter-spacing: 2px; margin: 0 0 4px; }
+h2 { font: 20px Stencil; letter-spacing: 1px; margin: 22px 0 8px; color: #cfc8ba; }
+.lead { color: var(--dim); margin: 0 0 18px; }
+.plate { background: url(img/T_ItemTooltip_1.png) center/100% 100%; padding: 22px 24px; margin-bottom: 18px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 10px; }
+.mod { display: grid; grid-template-columns: 52px 1fr auto; gap: 12px; align-items: center; padding: 12px 14px;
+  background: rgba(10,9,8,.72); border: 1px solid var(--line); border-left: 4px solid var(--line); }
+.mod.ok { border-left-color: var(--green); } .mod.err { border-left-color: var(--red); background: rgba(60,12,8,.45); }
+.mod.warn { border-left-color: var(--amber); } .mod.off { opacity: .55; }
+.mod .name { font: 17px Stencil; letter-spacing: .5px; }
+.mod .desc { color: var(--dim); font-size: 13px; }
+.mod .err-line { color: #e2786b; font-size: 12px; font-family: Consolas, monospace; margin-top: 4px; word-break: break-word; }
+.tags { display: flex; gap: 6px; margin-top: 3px; flex-wrap: wrap; }
+.tag { font-size: 11px; padding: 1px 6px; border: 1px solid var(--line); color: var(--dim); letter-spacing: .5px; text-transform: uppercase; }
+.tag.red { color: #f0a097; border-color: var(--red); } .tag.green { color: #b5dc95; border-color: #4d6b38; } .tag.amber { color: #e7c07a; border-color: #7a5a1d; }
+.sw { width: 52px; height: 28px; border-radius: 3px; background: #26231f; border: 1px solid #4a453e; position: relative; cursor: pointer; }
+.sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; background: #7d776c; transition: left .15s, background .15s; }
+.sw.on { background: #2c3d22; border-color: #5d7f45; } .sw.on::after { left: 27px; background: var(--green); }
+.sw:focus-visible, button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.tools { display: flex; flex-direction: column; gap: 4px; }
+.mini { font: 12px Old; background: #1b1916; color: var(--ink); border: 1px solid var(--line); padding: 3px 8px; cursor: pointer; }
+.mini:hover { border-color: #6f685d; background: #24211d; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.issue { padding: 10px 12px; border-left: 4px solid var(--amber); background: rgba(10,9,8,.6); margin-bottom: 8px; }
+.issue.error { border-left-color: var(--red); } .issue.info { border-left-color: #556; }
+pre { font: 12px/1.4 Consolas, monospace; color: #b9b2a6; background: #0a0908; border: 1px solid var(--line); padding: 10px; white-space: pre-wrap; max-height: 260px; overflow: auto; margin: 0; }
+input[type=text], textarea { font: 15px Old; resize: vertical; } input[type=text] { font: 15px Old; background: #12110f; color: var(--ink); border: 1px solid var(--line); padding: 8px 10px; }
+.filter { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+.filter button { font: 13px Old; background: #161412; color: var(--dim); border: 1px solid var(--line); padding: 5px 10px; cursor: pointer; }
+.filter button.on { color: var(--ink); border-color: var(--red); }
+.big { font: 28px Stencil; color: #fff; }
+.toast { position: fixed; right: 24px; bottom: 24px; background: #1a1714; border: 1px solid var(--red); padding: 10px 16px; display: none; }
+.empty { color: var(--dim); font-style: italic; }
+
+main { background: radial-gradient(ellipse at 50% 40%, rgba(0,0,0,0) 40%, rgba(0,0,0,.75)), url(img/T_BackgroundContainer.png) center/cover; }
+body::after { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .07; mix-blend-mode: overlay;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+h1, h2, .mod .name, nav button, .btn, .big { text-transform: uppercase; text-shadow: 0 2px 2px #000; }
+.plate { background: url(img/T_IngameMenu_4.png) center/100% 100%; padding: 26px 30px; }
+.mod { border: 14px solid transparent; border-image: url(img/T_CharacterEquipment_PrimarySlot.png) 16 fill / 14px stretch; background: none; padding: 4px 6px; }
+.mod.ok { box-shadow: inset 3px 0 0 var(--green); } .mod.err { box-shadow: inset 3px 0 0 var(--red); background: rgba(60,12,8,.35); }
+.mod.warn { box-shadow: inset 3px 0 0 var(--amber); }
+.mini, .filter button { background: url(img/T_ItemTooltip_4.png) center/100% 100%; border: 0; padding: 5px 12px; text-transform: uppercase; letter-spacing: .5px; filter: brightness(.9); }
+.mini:hover, .filter button:hover { background: url(img/T_ItemTooltip_4.png) center/100% 100%; filter: brightness(1.3); }
+.filter button.on { color: #fff; filter: brightness(1.35); box-shadow: inset 0 -2px 0 var(--red); }
+.sw { border-radius: 0; background: url(img/T_CharacterEquipment_StatBar.png) center/100% 100%; border: 1px solid #000; filter: brightness(.7); }
+.sw.on { filter: none; background: url(img/T_CharacterEquipment_StatBar.png) center/100% 100%; border-color: #000; }
+.sw::after { background: #5d584f; box-shadow: 0 1px 2px #000; } .sw.on::after { background: #9cc66f; }
+input[type=text] { background: #0b0a09; border: 1px solid #000; box-shadow: inset 0 1px 3px #000; }
+.toast { border: 0; background: url(img/T_IngameMenu_5.png) center/100% 100%; padding: 12px 22px; font: 15px Stencil; text-transform: uppercase; }
+
+/* game scrollbar: ribbed rebar thumb */
+::-webkit-scrollbar { width: 14px; } ::-webkit-scrollbar-track { background: rgba(0,0,0,.55); box-shadow: inset 1px 0 0 #000; }
+::-webkit-scrollbar-thumb { background: url(img/T_ItemTooltip_6.png) center/100% 100%; min-height: 60px; }
+::-webkit-scrollbar-thumb:hover { filter: brightness(1.2); }
+/* switches: a small toggle lever on a bolted plate, flips down=off / up=on */
+.sw { width: 34px; height: 44px; border: 0; border-radius: 3px; filter: none; position: relative;
+  background: radial-gradient(circle at 5px 5px, #6d675d 1.5px, transparent 2px), radial-gradient(circle at 29px 39px, #6d675d 1.5px, transparent 2px), linear-gradient(#34302b, #1c1a17);
+  box-shadow: inset 0 0 0 1px #000, inset 0 1px 0 #4a453e, 0 2px 3px #000; }
+.sw.on { background: radial-gradient(circle at 5px 5px, #6d675d 1.5px, transparent 2px), radial-gradient(circle at 29px 39px, #6d675d 1.5px, transparent 2px), linear-gradient(#34302b, #1c1a17); filter: none; }
+.sw::before { content: ""; position: absolute; left: 11px; top: 16px; width: 12px; height: 12px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #8b857a, #2a2723); box-shadow: 0 1px 2px #000; }
+.sw::after { left: 15px; top: 22px; width: 4px; height: 18px; border-radius: 2px; background: linear-gradient(90deg, #5d584f, #b7b0a3, #5d584f);
+  box-shadow: 0 2px 2px #000; transform-origin: 50% 0; transform: rotate(0deg); transition: transform .15s cubic-bezier(.3,1.6,.5,1); }
+.sw.on::after { left: 15px; transform: rotate(180deg); background: linear-gradient(90deg, #5d584f, #b7b0a3, #5d584f); }
+.sw.on::before { box-shadow: 0 1px 2px #000, 0 0 6px 1px rgba(127,179,90,.7); }
+
+.cfgwrap { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: start; }
+.cfglist { display: flex; flex-direction: column; gap: 4px; }
+.cfglist .mini { text-align: left; padding: 7px 12px; } .cfglist .mini.on { color: #fff; filter: brightness(1.35); box-shadow: inset 3px 0 0 var(--red); }
+.cfg { display: flex; gap: 14px; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(0,0,0,.5); flex-wrap: wrap; }
+.cfg label { flex: 1 1 260px; } .cfg output { min-width: 42px; font: 17px Stencil; color: #fff; }
+input[type=range] { width: 240px; accent-color: var(--red); }
+
+/* game-style slider: the stat bar as the track, a riveted metal handle */
+input[type=range] { -webkit-appearance: none; appearance: none; height: 22px; background: transparent; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 14px; background: linear-gradient(90deg, rgba(184,40,28,.55) var(--p,50%), rgba(0,0,0,.35) var(--p,50%)), url(img/T_CharacterEquipment_StatBar.png) center/100% 100%; box-shadow: inset 0 0 0 1px #000; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 24px; margin-top: -5px;
+  background: radial-gradient(circle at 50% 4px, #9a9387 1.5px, transparent 2px), radial-gradient(circle at 50% 20px, #9a9387 1.5px, transparent 2px), linear-gradient(90deg, #3a362f, #6d675d 45%, #2a2723);
+  box-shadow: 0 0 0 1px #000, 0 2px 3px #000; }
+input[type=range]:hover::-webkit-slider-thumb { filter: brightness(1.25); }
+input[type=range]:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+
+/* toggle and slider from the game menus */
+.sw, .sw.on { width: 56px; height: 56px; border: 0; box-shadow: none; filter: none; border-radius: 0; background: url(img/sw_off.png) center/contain no-repeat; }
+.sw.on { background-image: url(img/sw_on.png); }
+.sw::before, .sw::after { content: none; }
+.sw:hover { filter: brightness(1.2); }
+input[type=range]::-webkit-slider-runnable-track { height: 12px; background: url(img/slider_track.png) center/100% 100%; box-shadow: none; }
+input[type=range]::-webkit-slider-thumb { width: 34px; height: 23px; margin-top: -6px; background: url(img/slider_thumb.png) center/100% 100%; box-shadow: 0 2px 3px #000; }
+/* panels 9-sliced so bolts and corners keep their size instead of stretching */
+.plate { background: none; border: 34px solid transparent; border-image: url(img/T_IngameMenu_4.png) 40 fill / 34px stretch; padding: 0; }
+nav button, .btn { background: none; border: 10px solid transparent; border-image: url(img/T_IngameMenu_5.png) 12 fill / 10px stretch; padding: 0 8px; height: 42px; }
+.mini, .filter button { background: none; border: 8px solid transparent; border-image: url(img/T_ItemTooltip_4.png) 10 fill / 8px stretch; padding: 0 6px; }
+.mini:hover, .filter button:hover { background: none; }
+.toast { background: none; border: 10px solid transparent; border-image: url(img/T_IngameMenu_5.png) 12 fill / 10px stretch; }
+.mod { grid-template-columns: 60px 1fr auto; }
+.play { border: 0; border-image: none; background: url(img/T_ButtonBorderUI.png) center/100% 100%; height: 70px; }
+.cfg span { flex: 1 1 200px; }
+.sel { font: 15px Old; background: #0b0a09; color: var(--ink); border: 1px solid #000; padding: 8px; }
+
+body { grid-template-columns: 250px 1fr; }
+aside { padding: 28px 22px; }
+.logo { font-size: 46px; }
+.side-lbl { font: 12px Old; color: var(--dim); text-transform: uppercase; letter-spacing: 1px; margin: 14px 0 4px; }
+#bsel { width: 100%; }
+main { padding: 22px 26px; }
+.banner { display: flex; gap: 12px; align-items: center; padding: 12px 16px; margin-bottom: 14px; background: rgba(8,7,6,.82); border: 1px solid #000; border-left: 4px solid var(--line); }
+.banner.red { border-left-color: var(--red); background: rgba(50,10,6,.6); } .banner.green { border-left-color: var(--green); } .banner.amber { border-left-color: var(--amber); }
+.banner b { font: 17px Stencil; text-transform: uppercase; letter-spacing: .5px; }
+.toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; position: sticky; top: -22px; z-index: 2; padding: 8px 0; background: linear-gradient(#0d0c0b 75%, transparent); }
+.toolbar .filter { margin: 0; }
+input[type=search] { font: 15px Old; background: #0b0a09; color: var(--ink); border: 1px solid #000; box-shadow: inset 0 1px 3px #000; padding: 8px 10px; width: 240px; }
+#list { display: flex; flex-direction: column; gap: 4px; }
+.mrow { display: grid; grid-template-columns: 50px minmax(0,1fr) auto auto; gap: 12px; align-items: center; padding: 6px 12px 6px 6px;
+  background: rgba(10,9,8,.78); border: 1px solid #000; border-left: 3px solid #2a2622; }
+.mrow:hover { background: rgba(28,25,21,.9); }
+.mrow.ok { border-left-color: var(--green); } .mrow.err { border-left-color: var(--red); background: rgba(50,10,6,.5); } .mrow.warn { border-left-color: var(--amber); } .mrow.off .mtext { opacity: .55; }
+.mrow .sw, .mrow .sw.on { width: 44px; height: 44px; }
+.mtext .name { font: 16px Stencil; letter-spacing: .5px; text-transform: uppercase; }
+.mtext .desc { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mrow .tools { flex-direction: row; gap: 4px; opacity: .35; transition: opacity .12s; } .mrow:hover .tools, .mrow .tools:focus-within { opacity: 1; }
+.mini { height: 30px; line-height: 14px; }
+.foot { margin-top: 14px; }
+.dim { color: var(--dim); font-size: 11px; }
+.cfgwrap { grid-template-columns: 230px minmax(0,1fr); }
+.cfgwrap > .plate { min-width: 0; }
+.cfg label { flex: 1 1 220px; min-width: 0; }
+#cq { width: 200px; }
+.cfglist .mini { height: 34px; }
+
+nav { display: flex; flex-direction: column; gap: 6px; }
+nav button { width: 100%; text-align: left; }
+nav button .cnt { font: 13px Old; color: var(--dim); }
+.grp { font: 14px Stencil; letter-spacing: 1.5px; text-transform: uppercase; color: #cfc8ba; margin: 14px 0 4px 4px; display: flex; align-items: center; gap: 8px; }
+.grp::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, #3a3631, transparent); }
+.grp span { font: 13px Old; color: var(--dim); }
+#list > .grp:first-child { margin-top: 2px; }
+.mrow .tools { opacity: 0; } .mrow:hover .tools, .mrow .tools:focus-within { opacity: 1; }
+.mrow .sw, .mrow .sw.on, .cfg .sw, .cfg .sw.on { background-size: 150%; }
+.mrow { min-height: 54px; }
+.mrow.off { background: rgba(10,9,8,.6); }
+.toolbar input[type=search] { flex: 0 1 260px; }
+#main::before { content: ""; position: fixed; left: 250px; right: 0; top: 0; height: 120px; pointer-events: none; background: linear-gradient(rgba(0,0,0,.35), transparent); }
+.banner { box-shadow: 0 2px 6px rgba(0,0,0,.6); }
+
+.mrow { grid-template-columns: 50px minmax(0,1fr) 170px auto; } .mrow > .tag { justify-self: start; }
+.toolbar { flex-wrap: nowrap; } .toolbar input[type=search] { flex: 1 1 180px; min-width: 140px; } .toolbar .filter { flex-wrap: nowrap; } #found { white-space: nowrap; }
+
+/* every surface is a game texture */
+body::after, #main::before { content: none !important; display: none; }
+main { background: url(img/T_BackgroundContainer.png) center/cover; }
+.mrow, .mrow.ok, .mrow.err, .mrow.warn, .mrow.off, .issue, .issue.error, .issue.info {
+  background: none; border: 12px solid transparent; border-image: url(img/T_GameSettings_1.png) 14 fill / 12px stretch; box-shadow: none; padding: 2px 6px; }
+.mrow:hover { background: none; filter: brightness(1.18); }
+.mrow.off { filter: brightness(.8); } .mrow.off:hover { filter: brightness(1); } .mrow.off .mtext { opacity: .7; }
+.mrow { margin: 0; } #list { gap: 2px; }
+.tag, .tag.red, .tag.green, .tag.amber { border: 0; padding: 0; background: none; font: 13px Old; letter-spacing: .5px; }
+.tag.red { color: #e0614f; } .tag.green { color: #8fc45f; } .tag.amber { color: #d9a441; } .tag { color: var(--dim); }
+.mrow.err .mtext .name { color: #f08a7a; }
+.banner, .banner.red, .banner.green, .banner.amber { background: none; box-shadow: none; border: solid transparent; border-width: 0 24px; border-image: url(img/T_ItemTooltip_2.png) 0 28 fill / 0 24px stretch; padding: 14px 8px; }
+.banner.red b { color: #f08a7a; } .banner.green b { color: #a6d47a; } .banner.amber b { color: #e2b45a; }
+.grp { background: none; border: 0; border-image: url(img/T_IngameMenu_3.png) 0 44 fill / 0 34px stretch; height: 34px; padding: 0 40px; margin: 12px 0 4px; }
+.grp::after { content: none; }
+.cfg { border-bottom: 0; } .cfg + .cfg { border-top: 6px solid transparent; border-image: url(img/T_ItemTooltip_5.png) 10 0 0 0 / 6px 0 0 0 stretch; }
+input[type=search], input[type=text], textarea, .sel, select { background: none; border: 9px solid transparent; border-image: url(img/T_KeybindButton.png) 10 fill / 9px stretch; box-shadow: none; padding: 1px 4px; color: var(--ink); }
+.sel option { background: #12110f; }
+.toolbar { background: none; position: static; }
+.filter button.on { box-shadow: none; color: #fff; filter: brightness(1.5); }
+nav button.on { box-shadow: none; filter: brightness(1.45); color: #fff; }
+.cfglist .mini.on { box-shadow: none; filter: brightness(1.45); color: #fff; }
+.err-line { color: #e0614f; }
+.toast { box-shadow: none; }
+
+.mrow { grid-template-columns: 50px minmax(0,1fr) 190px 190px; } .mrow .tools { justify-content: flex-end; }
+
+.mrow .sw, .mrow .sw.on, .cfg .sw, .cfg .sw.on { background-size: contain; background-position: center; width: 48px; height: 48px; }
+.mrow { min-height: 64px; }
+
+.mrow .sw, .mrow .sw.on, .cfg .sw, .cfg .sw.on { width: 58px; height: 58px; }
+.mrow { min-height: 70px; }
+/* game dropdown: native <select> stays (hidden) as the value holder; button and list are game textures */
+.gsel { position: relative; display: inline-block; min-width: 150px; }
+.gsel > select { display: none; }
+.gsel > button { width: 100%; text-align: left; font: 15px Old; color: var(--ink); cursor: pointer; background: none;
+  border: 9px solid transparent; border-image: url(img/T_KeybindButton.png) 10 fill / 9px stretch; padding: 1px 22px 1px 4px; position: relative; }
+.gsel > button::after { content: "▾"; position: absolute; right: 2px; top: 50%; transform: translateY(-50%); color: var(--dim); }
+.gsel > button:hover { filter: brightness(1.25); }
+.gsel ul { position: absolute; z-index: 20; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 0; list-style: none; max-height: 320px; overflow: auto;
+  border: 14px solid transparent; border-image: url(img/T_IngameMenu_4.png) 40 fill / 14px stretch; }
+.gsel li { padding: 6px 8px; cursor: pointer; font: 15px Old; color: var(--ink); white-space: nowrap; }
+.gsel li:hover, .gsel li.hi { background: none; border-image: url(img/T_GameSettings_1.png) 14 fill / 0 stretch; color: #fff; filter: brightness(1.3); }
+.gsel li.on { color: #a6d47a; }
+aside .gsel { width: 100%; }
+
+.gsel ul { right: auto; min-width: 100%; width: max-content; max-width: 420px; overflow-x: hidden; }
+
+body { user-select: none; } input, textarea, pre, .err-line, .issue { user-select: text; }
+
+/* tile instead of stretch: stays sharp at 125% scaling */
+main { background: url(img/bg_tile.png) 0 0 / 650px auto repeat; }
+.mrow, .mrow.ok, .mrow.err, .mrow.warn, .mrow.off, .issue, .issue.error, .issue.info, .gsel li:hover,
+.banner, .banner.red, .banner.green, .banner.amber, .grp, .mini, .filter button, .gsel > button,
+input[type=search], input[type=text], textarea, .sel, nav button, .btn { border-image-repeat: round; }
+.plate, .gsel ul { border-image-repeat: stretch; }
+img, .sw { image-rendering: auto; }
+input:focus, textarea:focus, button:focus, select:focus { outline: none; }
+input:focus, textarea:focus { filter: brightness(1.25); }
+.prow { display: flex; gap: 4px; align-items: center; } .prow .mini:first-child, .prow input { flex: 1; min-width: 0; } .prow .x { flex: none; }
+#dropov { display: none; position: fixed; inset: 0; z-index: 99; align-items: center; justify-content: center; background: rgba(0,0,0,.7); color: #e6d9b8; font-size: 28px; letter-spacing: 2px; text-transform: uppercase; pointer-events: none; }
+.jr { max-height: 320px; overflow-y: auto; }
+
+#tbar { display: none; grid-column: 1 / -1; height: 30px; align-items: center; background: #0a0908; border-bottom: 1px solid #2a2620; -webkit-app-region: drag; }
+body.framed { grid-template-rows: 30px 1fr; } body.framed #tbar { display: flex; }
+#tbar .t { flex: 1; height: 100%; display: flex; align-items: center; padding-left: 12px; color: #8d846f; font-size: 13px; letter-spacing: 2px; text-transform: uppercase; }
+#tbar button { width: 46px; height: 30px; border: 0; background: none; color: #a89c80; font: 16px Old, Georgia, serif; cursor: pointer; padding: 0; }
+#tbar button:hover { background: #2a2620; color: #e6d9b8; } #tbar button.x:hover { background: #7a1e14; color: #fff; }
+#askov { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.65); align-items: center; justify-content: center; }
+#askov .plate { width: 460px; max-width: 90vw; } #askov .txt { margin: 4px 0 18px; font-size: 17px; line-height: 1.4; color: var(--ink); }
+#askov .row { justify-content: flex-end; gap: 10px; }
+
+/* fallback when web/img is absent (game art is not in the repo) */
+.noart main { background: #0d0c0b; } .noart aside { background: #131210; }
+.noart .plate, .noart .mrow, .noart .issue, .noart .banner, .noart .gsel ul { border: 1px solid var(--line); background: #151311; padding: 10px 14px; }
+.noart .mrow.ok { border-left: 3px solid var(--green); } .noart .mrow.err, .noart .issue.error, .noart .banner.red { border-left: 3px solid var(--red); } .noart .mrow.warn { border-left: 3px solid var(--amber); }
+.noart nav button, .noart .btn, .noart .mini, .noart .filter button, .noart .gsel > button, .noart .toast,
+.noart input[type=search], .noart input[type=text], .noart textarea { border: 1px solid #4a453e; background: #1b1916; padding: 0 10px; }
+.noart .play { background: #5a1a13; border: 1px solid var(--red); }
+.noart .grp { border: 0; border-bottom: 1px solid var(--line); height: auto; padding: 0 4px 2px; }
+.noart .sw, .noart .sw.on, .noart .mrow .sw, .noart .mrow .sw.on, .noart .cfg .sw, .noart .cfg .sw.on { width: 52px; height: 28px; background: #26231f; border: 1px solid #4a453e; }
+.noart .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; background: #7d776c; transform: none; border-radius: 0; box-shadow: none; }
+.noart .sw.on::after { left: 27px; background: var(--green); }
+.noart input[type=range]::-webkit-slider-runnable-track { background: #3a3631; }
+.noart input[type=range]::-webkit-slider-thumb { background: #b7b0a3; width: 14px; }
+.noart ::-webkit-scrollbar-thumb { background: #3a3631; }
+</style>
+</head>
+<body>
+<div id="tbar"><div class="t" onmousedown="event.button===0&&winMsg('drag')" ondblclick="winMsg('max')" id="tbt"></div><button onclick="winMsg('min')">&#8211;</button><button onclick="winMsg('max')">&#9633;</button><button class="x" onclick="winMsg('close')">&#10005;</button></div>
+<div id="askov"><div class="plate"><div class="txt" id="asktxt"></div><div class="row"><button class="btn" id="askno"></button><button class="btn" id="askyes"></button></div></div></div>
+<aside>
+  <div class="logo">MISERY</div>
+  <div class="sub" id="sub"></div>
+  <nav id="nav">
+    <button data-tab="mods" class="on"><span class="lbl"></span> <span class="cnt" id="cntMods"></span></button>
+    <button data-tab="settings"><span class="lbl"></span></button>
+    <button data-tab="builds"><span class="lbl"></span></button>
+    <button data-tab="diag"><span class="lbl"></span> <span class="cnt" id="cntDiag"></span></button>
+  </nav>
+  <label class="side-lbl" for="bsel" id="blbl"></label>
+  <select id="bsel" class="sel"></select>
+  <div class="spacer"></div>
+  <button class="btn play" id="play"></button>
+  <div class="status" id="status"></div>
+</aside>
+<main id="main"></main>
+<div class="toast" id="toast"></div>
+<input type="file" id="instf" multiple accept=".zip,.7z,.pak,.utoc,.ucas" style="display:none" onchange="installFiles(this.files);this.value=''">
+<div id="dropov"></div>
+<script>
+// ---------- language ----------
+let LANG = (navigator.language || "").startsWith("ru") ? "ru" : "en";
+const T = (ru, en) => LANG === "en" ? en : ru;
+const loc = () => LANG === "en" ? "en-GB" : "ru-RU";
+function statics() {
+  document.documentElement.lang = LANG;
+  $("#tbt").textContent = T("MISERY — менеджер модов", "MISERY mod manager");
+  $("#sub").textContent = T("МЕНЕДЖЕР МОДОВ", "MOD MANAGER");
+  const tabs = { mods: T("Моды", "Mods"), settings: T("Настройки", "Settings"), builds: T("Сборки", "Builds"), diag: T("Диагностика", "Diagnostics") };
+  document.querySelectorAll("#nav button").forEach(b => b.querySelector(".lbl").textContent = tabs[b.dataset.tab]);
+  $("#blbl").textContent = T("Сборка", "Build");
+  $("#dropov").textContent = T("Отпусти, чтобы установить мод", "Drop to install the mod");
+  if (!S) $("#play").textContent = T("ИГРАТЬ", "PLAY");
+}
+// ---------- window frame and dialogs ----------
+function winMsg(m) { window.ipc && window.ipc.postMessage(m); }
+if (window.ipc) document.body.classList.add("framed");
+{ const im = new Image(); im.onerror = () => document.body.classList.add("noart"); im.src = "img/sw_on.png"; }
+function ask(text, yes = T("Да", "Yes"), no = T("Отмена", "Cancel")) {
+  return new Promise(res => {
+    const ov = $("#askov"); $("#asktxt").textContent = text; ov.style.display = "flex"; $("#askyes").textContent = yes; $("#askno").textContent = no;
+    const done = v => { ov.style.display = "none"; removeEventListener("keydown", key, true); res(v); };
+    const key = e => { if (e.key === "Escape") { e.preventDefault(); done(false); } if (e.key === "Enter") { e.preventDefault(); done(true); } };
+    addEventListener("keydown", key, true);
+    $("#askyes").onclick = () => done(true); $("#askno").onclick = () => done(false);
+    ov.onclick = e => { if (e.target === ov) done(false); };
+    $("#askyes").focus();
+  });
+}
+
+let symV = "crash", setV = 90, S = null, raw = "", tab = "mods", cat = "", show = "all", q = "", cq = "";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const js = s => esc(String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));   // a string inside onclick='...'
+function toast(t) { const e = $("#toast"); e.textContent = t; e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", 2600); }
+function closed(f) { if (S.running) { toast(T("Сначала закрой игру", "Close the game first")); return; } return f(); }
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", body: JSON.stringify(body || {}) });
+  const j = await r.json(); if (!r.ok) { toast(T("Ошибка: ", "Error: ") + (j.error || r.status)); throw j; }
+  await load(true); return j;
+}
+// redraw only when the state changed, so typing and scroll survive the refresh
+async function load(force) {
+  let t; try { t = await (await fetch("/api/state")).text(); } catch { $("#status").textContent = T("нет связи с лаунчером", "launcher is not responding"); return; }
+  if (t === raw && !force) return;
+  raw = t; S = JSON.parse(t);
+  if (S.lang && S.lang !== LANG) { LANG = S.lang; cat = ""; if (cfgMod) { CF = null; reloadCfg(); } }
+  statics(); render();
+}
+function modState(m) {
+  const lg = S.log.mods[m.name];
+  if (!m.on) return { cls: "off", tag: ["", ""] };
+  if (m.kind === "pak") return { cls: "", tag: [T("пак", "pak"), ""] };
+  if (!m.script) return { cls: "", tag: [T("без скрипта", "no script"), ""] };
+  if (!lg) return { cls: "", tag: [T("ещё не запускался", "not run yet"), ""] };
+  if (lg.offAtRun) return { cls: "", tag: [T("включён после запуска", "enabled after the last run"), ""] };   // the last run had it off: no verdict yet
+  if (m.system && !lg.errors.length) return { cls: "", tag: [T("библиотека", "library"), ""] };
+  if (lg.errors.length) return { cls: "err", tag: [lg.errors.length + T(" ошиб.", " err."), "red"], err: lg.errors[0] };
+  if (!lg.started) return { cls: "warn", tag: [T("не загрузился", "did not load"), "amber"] };
+  if (lg.warnings.length) return { cls: "warn", tag: [T("предупр.", "warning"), "amber"], err: lg.warnings[0] };
+  return { cls: "ok", tag: [T("работает", "works"), "green"] };
+}
+function render() {
+  if (S.noGame) { $("#play").textContent = T("ИГРАТЬ", "PLAY"); $("#main").innerHTML = `<h1>${T("Игра не найдена", "Game not found")}</h1><p class="lead">${T("Укажи папку игры (steamapps\\common\\MISERY).", "Enter the game folder (steamapps\\common\\MISERY).")}</p>
+    <div class="row"><input type="text" id="gp" size="60" placeholder="C:\\Program Files (x86)\\Steam\\steamapps\\common\\MISERY"><button class="btn" onclick="api('/api/game',{path:$('#gp').value})">${T("Сохранить", "Save")}</button></div>`; return; }
+  const bad = S.mods.filter(m => modState(m).cls === "err").length;
+  $("#cntMods").textContent = S.mods.filter(m => m.on).length + "/" + S.mods.length;
+  $("#cntDiag").textContent = bad || "";
+  $("#play").disabled = S.running; $("#play").textContent = S.running ? T("ИГРА ЗАПУЩЕНА", "GAME RUNNING") : T("ИГРАТЬ", "PLAY");
+  $("#status").textContent = S.log.version ? "UE4SS " + S.log.version : (S.ue4ss ? T("UE4SS установлен", "UE4SS installed") : T("UE4SS не установлен", "UE4SS not installed"));
+  const bs = $("#bsel"); if (document.activeElement !== bs) bs.innerHTML = S.builds.list.map(n => `<option ${n === S.builds.active ? "selected" : ""}>${esc(n)}</option>`).join("");
+  const keep = document.activeElement && document.activeElement.id, sel = keep && document.activeElement.selectionStart, sc = $("#main").scrollTop;
+  ({ mods: Mods, diag: Diag, settings: Settings, builds: Builds })[tab]();
+  if (!S.ue4ss && !S.vanilla) $("#main").insertAdjacentHTML("afterbegin", `<div class="banner red"><b>${T("UE4SS не установлен: моды не загрузятся", "UE4SS is not installed: mods will not load")}</b><span class="spacer"></span><button class="btn" onclick="closed(()=>api('/api/ue4ss').then(()=>toast(T('UE4SS установлен','UE4SS installed'))))">${T("Установить UE4SS", "Install UE4SS")}</button></div>`);
+  if (S.update && S.update.latest) $("#main").insertAdjacentHTML("afterbegin", `<div class="banner green"><b>${T("Доступна версия", "Version available")} ${esc(S.update.latest)}</b><span class="desc">&nbsp; ${T("сейчас", "current")} ${esc(S.update.current)}</span><span class="spacer"></span><button class="btn" onclick="doUpdate()">${T("Обновить", "Update")}</button></div>`);
+  if (S.vanilla) $("#main").insertAdjacentHTML("afterbegin", `<div class="banner amber"><b>${T("Чистая игра: все моды выключены", "Clean game: all mods are off")}</b><span class="spacer"></span><button class="btn" onclick="closed(()=>api('/api/vanilla',{on:false}).then(()=>toast(T('Моды возвращены','Mods restored'))))">${T("Вернуть моды", "Bring mods back")}</button></div>`);
+  $("#main").scrollTop = sc;
+  const el = keep && document.getElementById(keep); if (el) { el.focus(); if (sel != null && el.setSelectionRange) try { el.setSelectionRange(sel, sel); } catch {} }
+}
+// ---------- mods ----------
+function health() {
+  const stale = S.log.stale ? `<div class="banner"><b>${T("Список модов менялся после последнего запуска", "The mod list changed after the last run")}</b><span class="desc">&nbsp; ${T("статусы ниже относятся к прошлому набору; запусти игру, чтобы обновить", "statuses below describe the previous set; start the game to refresh")}</span></div>` : "";
+  return stale + health2();
+}
+function health2() {
+  const bad = S.mods.filter(m => modState(m).cls === "err"), b = S.bisect;
+  if (S.auto.running) return `<div class="banner amber"><b>${T("Автопроверка", "Auto search")}: ${esc(S.auto.status)}</b><span class="spacer"></span><button class="btn" onclick="go('diag')">${T("Открыть", "Open")}</button></div>`;
+  const crash = S.crashes.find(c => S.log.logTime && c.time >= S.log.logTime - 120);
+  if (b && !b.done) return `<div class="banner amber"><b>${T(`Идёт поиск виновника: шаг ${b.step}, подозреваемых ${b.suspects.length}`, `Search in progress: step ${b.step}, ${b.suspects.length} suspects`)}</b><span class="spacer"></span><button class="btn" onclick="go('diag')">${T("Продолжить", "Continue")}</button></div>`;
+  if (b && b.done) return `<div class="banner red"><b>${T("Виновник найден", "Culprit found")}: ${esc(b.done)}</b><span class="spacer"></span><button class="btn" onclick="go('diag')">${T("Подробнее", "Details")}</button></div>`;
+  if (bad.length || crash) return `<div class="banner red"><div><b>${crash ? T("Игра вылетела в последнем запуске", "The game crashed in the last run") : ""}${crash && bad.length ? " · " : ""}${bad.length ? bad.length + T(" мод(а) с ошибками", " mod(s) with errors") : ""}</b>
+      <div class="desc">${bad.length ? esc(bad.map(m => m.name).join(", ")) : T("В логе ошибок нет: виновника покажет поиск.", "No errors in the log: run a search to find the culprit.")}</div></div><span class="spacer"></span>
+      ${bad.length ? `<button class="mini" onclick="show='err';render()">${T("Показать", "Show")}</button>` : ""}<button class="btn" onclick="go('diag')">${T("Найти виновника", "Find the culprit")}</button></div>`;
+  return S.log.logTime ? `<div class="banner green"><b>${T("Последний запуск без ошибок", "Last run had no errors")}</b><span class="desc">&nbsp; ${new Date(S.log.logTime * 1000).toLocaleString(loc())}</span><span class="spacer"></span><button class="mini" onclick="go('diag')">${T("Что-то не так? Найти виновника", "Something wrong? Find the culprit")}</button></div>` : "";
+}
+function visible() {
+  const s = q.trim().toLowerCase();
+  return S.mods.filter(m => (!cat || m.cat === cat)
+    && (show === "all" || (show === "on" && m.on) || (show === "off" && !m.on) || (show === "err" && ["err", "warn"].includes(modState(m).cls)))
+    && (!s || (m.name + " " + (m.desc || "")).toLowerCase().includes(s)));
+}
+function row(m) {
+  const st = modState(m), n = js(m.name);
+  return `<div class="mrow ${st.cls}">
+    <div class="sw ${m.on ? "on" : ""}" role="switch" tabindex="0" aria-checked="${m.on}" aria-label="${esc(m.name)}" onclick="toggle('${n}',${!m.on})" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();this.click()}"></div>
+    <div class="mtext"><div class="name">${esc(m.name)}${m.system ? ` <span class="tag amber">${T("система", "system")}</span>` : ""}</div><div class="desc">${esc(m.desc || T("Сторонний мод", "Third-party mod"))}</div>
+      ${st.err ? `<div class="err-line">${esc(st.err.slice(0, 200))}</div>` : ""}</div>
+    ${st.tag[0] ? `<span class="tag ${st.tag[1]}">${st.tag[0]}</span>` : "<span></span>"}
+    <div class="tools">${m.config ? `<button class="mini" title="${T("Настройки мода", "Mod settings")}" onclick="openCfg('${n}')">${T("Настройки", "Settings")}</button>` : ""}
+      ${m.kind === "pak" ? "" : `<button class="mini" title="${T("Выше в порядке загрузки", "Earlier in load order")}" aria-label="${T("Выше", "Up")}" onclick="api('/api/move',{name:'${n}',dir:-1})">▲</button><button class="mini" title="${T("Ниже в порядке загрузки", "Later in load order")}" aria-label="${T("Ниже", "Down")}" onclick="api('/api/move',{name:'${n}',dir:1})">▼</button>`}</div></div>`;
+}
+function renderList() { const v = visible(), on = v.filter(m => m.on), off = v.filter(m => !m.on);
+  const grp = (t, a) => a.length ? `<div class="grp">${t} <span>${a.length}</span></div>` + a.map(row).join("") : "";
+  $("#list").innerHTML = (grp(T("Включены", "Enabled"), on) + grp(T("Выключены", "Disabled"), off)) || `<div class="empty">${T("Ничего не найдено.", "Nothing found.")}</div>`; $("#found").textContent = v.length + T(" из ", " of ") + S.mods.length; }
+function Mods() {
+  const cats = [...new Set(S.mods.map(m => m.cat))];
+  const chip = (k, t) => `<button class="${show === k ? "on" : ""}" onclick="show='${k}';render()">${t}</button>`;
+  $("#main").innerHTML = `${health()}
+    <div class="toolbar"><input type="search" id="q" placeholder="${T("Поиск мода…", "Search mods…")}" value="${esc(q)}" oninput="q=this.value;renderList()">
+      <select class="sel" id="catsel" onchange="cat=this.value;render()"><option value="">${T("Все", "All")}</option>${cats.map(c => `<option ${c === cat ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <div class="filter">${chip("all", T("Все", "All"))}${chip("on", T("Включённые", "Enabled"))}${chip("off", T("Выключенные", "Disabled"))}${chip("err", T("С ошибками", "With errors"))}</div>
+      <button class="btn" onclick="$('#instf').click()">${T("Установить мод", "Install mod")}</button><span class="spacer"></span><span class="desc" id="found"></span></div>
+    <div id="list"></div>
+    <div class="row foot"><button class="mini" onclick="api('/api/open',{what:'mods'})">${T("Папка модов", "Mods folder")}</button><button class="mini" onclick="api('/api/open',{what:'paks'})">${T("Папка паков", "Paks folder")}</button>
+      <span class="spacer"></span>${S.vanilla ? "" : `<button class="mini" title="${T("Ничего не удаляется: UE4SS и паки модов переименовываются в .off", "Nothing is deleted: UE4SS and mod paks are renamed to .off")}" onclick="closed(()=>api('/api/vanilla',{on:true}).then(()=>toast(T('Чистая игра, моды не удалены','Clean game, no mods were deleted'))))">${T("Чистая игра (выключить всё)", "Clean game (everything off)")}</button>`}</div>`;
+  renderList();
+}
+async function toggle(name, on) {
+  if (S.running) return toast(T("Сначала закрой игру: изменения применяются при запуске", "Close the game first: changes apply on start"));
+  const m = S.mods.find(x => x.name === name);
+  if (!on && m.system && !(await ask(name + T(" — системный мод, от него зависят другие. Всё равно выключить?", " is a system mod other mods depend on. Switch it off anyway?")))) return;
+  if (m.kind === "pak") return api("/api/pak", { dir: m.dir, name, on });
+  await api("/api/toggle", { name, on });
+}
+function go(t) { tab = t; document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t)); render(); }
+// ---------- settings ----------
+let cfgMod = null, CF = null;
+const CATS = () => ({ GameUserSettings: T("Экран", "Display"), ScalabilityGroups: T("Качество графики", "Graphics quality"), SystemSettings: T("Эффекты", "Effects"), Debug: T("Консоль", "Console"), General: T("Общее", "General"), Memory: T("Память", "Memory"), Threads: T("Потоки", "Threads"), ObjectDumper: T("Дамп объектов", "Object dumper"), CXXHeaderGenerator: T("Генератор заголовков", "Header generator") });
+async function reloadCfg() { CF = await (await fetch("/api/config/get", { method: "POST", body: JSON.stringify({ name: cfgMod }) })).json(); render(); }
+async function openCfg(name) { cfgMod = name; cq = "";
+  if (name === "__launcher") { CF = null; return go("settings"); }
+  CF = await (await fetch("/api/config/get", { method: "POST", body: JSON.stringify({ name }) })).json(); go("settings"); }
+async function setCfg(key, value) {
+  const r = await fetch("/api/config/set", { method: "POST", body: JSON.stringify({ name: cfgMod, values: { [key]: value } }) });
+  const f = CF.fields.find(f => f.key === key); if (f) f.value = String(value);
+  r.ok ? toast(T("Сохранено", "Saved")) : toast(T("Не сохранилось", "Not saved")); render();
+}
+async function resetCfg() {
+  if (!await ask(T(`Вернуть все настройки «${CF.title}» к заводским?`, `Reset all settings of "${CF.title}" to defaults?`))) return;
+  const r = await fetch("/api/config/reset", { method: "POST", body: JSON.stringify({ name: cfgMod }) });
+  if (!r.ok) return toast((await r.json().catch(() => ({}))).error || T("Не сбросилось", "Reset failed"));
+  await openCfg(cfgMod); toast(T("Настройки сброшены", "Settings reset"));
+}
+function field(f) {
+  const id = "f_" + f.key.replace(/[^A-Za-z0-9_]/g, "_"), k = js(f.key);
+  if (f.type === "bool") { const on = f.value === "true";
+    return `<div class="cfg"><div class="sw ${on ? "on" : ""}" role="switch" tabindex="0" aria-checked="${on}" aria-label="${esc(f.label)}" onclick="setCfg('${k}',${!on})" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();this.click()}"></div><span>${esc(f.label)}</span></div>`; }
+  if (f.type === "number")
+    return `<div class="cfg"><label for="${id}">${esc(f.label)}</label><div class="row"><input type="range" id="${id}" min="${f.min}" max="${f.max}" step="${f.step}" value="${esc(f.value)}" style="--p:${(f.value - f.min) / (f.max - f.min) * 100}%" oninput="this.nextElementSibling.value=this.value;this.style.setProperty('--p',(this.value-this.min)/(this.max-this.min)*100+'%')" onchange="setCfg('${k}',this.value)"><output>${f.value === "" ? "—" : esc(f.value)}</output></div></div>`;
+  return `<div class="cfg"><label for="${id}">${esc(f.label)}</label><input type="text" id="${id}" value="${esc(f.value)}" onchange="setCfg('${k}',this.value)"></div>`;
+}
+async function checkUpd() {
+  const j = await api("/api/update/check");
+  toast(j.latest ? T("Доступна версия ", "Version available: ") + j.latest : T("Установлена последняя версия", "You have the latest version"));
+}
+async function doUpdate() {
+  toast(T("Скачиваю обновление…", "Downloading the update…"));
+  await api("/api/update/apply");
+  toast(T("Перезапуск…", "Restarting…"));
+}
+// the launcher's own settings: language, game folder, where its settings file lives
+function launcherPage() {
+  const g = (S.paths && S.paths.game) || "";
+  const opt = (v, t) => `<option value="${v}" ${S.langSet === v ? "selected" : ""}>${t}</option>`;
+  CF = { title: T("Лаунчер", "Launcher"), fields: [], note: " " };
+  Settings.launcher = true;
+  Settings();
+  Settings.launcher = false;
+  const plate = $("#main .plate");
+  if (!plate) return;
+  plate.innerHTML = `<div class="row" id="lp"><div class="big">${T("Лаунчер", "Launcher")}</div></div>
+    <div class="cfg"><label for="lsel2">${T("Язык интерфейса", "Interface language")}</label>
+      <select id="lsel2" class="sel" onchange="api('/api/lang',{lang:this.value})">${opt("auto", T("Как в системе", "System"))}${opt("ru", T("Русский", "Русский"))}${opt("en", "English")}</select></div>
+    <div class="cfg"><label for="gp2">${T("Папка игры", "Game folder")}</label>
+      <div class="row"><input type="text" id="gp2" size="50" value="${esc(g)}"><button class="mini" onclick="api('/api/game',{path:$('#gp2').value}).then(()=>toast(T('Сохранено','Saved')))">${T("Сохранить", "Save")}</button>${g ? `<button class="mini" onclick="api('/api/open',{what:'game'})">${T("Открыть", "Open")}</button>` : ""}</div></div>
+    <div class="cfg"><label>${T("Версия", "Version")} ${esc((S.update || {}).current || "")}</label>
+      <div class="row"><div class="sw ${S.autoCheckUpdates ? "on" : ""}" role="switch" tabindex="0" aria-checked="${!!S.autoCheckUpdates}" aria-label="${T("Проверять обновления при запуске", "Check for updates on start")}" onclick="api('/api/update/auto',{on:${!S.autoCheckUpdates}})" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();this.click()}"></div><span>${T("Проверять обновления при запуске", "Check for updates on start")}</span><span class="spacer"></span><button class="mini" onclick="checkUpd()">${T("Проверить обновления", "Check for updates")}</button></div></div>
+    <div class="cfg"><label>${T("Настройки лаунчера", "Launcher settings")}</label>
+      <div class="row"><span class="dim">%APPDATA%\\MiseryLauncher\\settings.json</span><span class="spacer"></span><button class="mini" onclick="api('/api/open',{what:'launcher'})">${T("Открыть папку", "Open folder")}</button></div></div>
+    <p class="lead" style="margin-top:12px">${T("Профили, сборки и журнал хранятся в этом же файле.", "Profiles, builds and the journal live in the same file.")}</p>
+    <div class="cfg"><label>${T("О лаунчере", "About")}</label>
+      <div class="row"><span class="dim">${T("Авторы", "Authors")}: dramaforever, loisov, agonia, chevhuichik</span><span class="spacer"></span><button class="mini" title="discord.gg/XB27nrbFeJ" onclick="api('/api/open',{what:'discord'})">${T("Сервер Discord", "Discord server")}</button></div></div>`;
+}
+function Settings() {
+  const mods = S.mods.filter(m => m.config);
+  if (!cfgMod) { openCfg("__game"); return; }
+  if (cfgMod === "__launcher" && !Settings.launcher) return launcherPage();
+  const s = cq.trim().toLowerCase(), hit = t => !s || t.toLowerCase().includes(s);
+  let body = "", c = null;
+  for (const f of (CF ? CF.fields : []).filter(f => hit(f.label + " " + f.key))) { if (f.cat !== c) { c = f.cat; if (c) body += `<h2>${esc(CATS()[c] || c)}</h2>`; } body += field(f); }
+  const item = (k, t, off) => `<button class="mini ${cfgMod === k ? "on" : ""}" onclick="openCfg('${js(k)}')">${esc(t)}${off ? ` <span class="dim">${T("выкл", "off")}</span>` : ""}</button>`;
+  $("#main").innerHTML = `<div class="cfgwrap"><div class="cfglist">
+      <div class="side-lbl">${T("Лаунчер", "Launcher")}</div>${item("__launcher", T("Язык и папки", "Language and folders"))}<div class="side-lbl">${T("Игра", "Game")}</div>${item("__game", T("Экран и графика", "Display and graphics"))}${item("__engine", T("Эффекты картинки", "Image effects"))}${item("__ue4ss", T("UE4SS (загрузчик)", "UE4SS (loader)"))}
+      <div class="side-lbl">${T("Профили", "Profiles")}</div>${(S.profiles || []).map(n => `<div class="prow"><button class="mini" onclick="loadProf('${js(n)}')">${esc(n)}</button><button class="mini x" onclick="delProf('${js(n)}')">✕</button></div>`).join("")}
+      <div class="prow"><input type="text" id="pn" placeholder="${T("Имя профиля", "Profile name")}"><button class="mini" onclick="saveProf()">${T("Сохранить", "Save")}</button></div>
+      <div class="side-lbl">${T("Моды", "Mods")}</div>${mods.map(m => item(m.name, m.name, !m.on)).join("")}</div>
+    <div class="plate">${CF ? `<div class="row"><div class="big">${esc(CF.title)}</div><span class="spacer"></span><input type="search" id="cq" placeholder="${T("Поиск настройки…", "Search settings…")}" value="${esc(cq)}" oninput="cq=this.value;render()">${CF.defaults ? `<button class="btn" onclick="resetCfg()">${T("Сбросить к заводским", "Reset to defaults")}</button>` : ""}</div>`
+      + (body || `<div class="empty">${s ? T("Ничего не найдено.", "Nothing found.") : T("Настроек нет.", "No settings.")}</div>`)
+      + `<p class="lead" style="margin-top:12px">${esc(CF.note || T("Сохраняется сразу. Моды, которые следят за своим файлом, подхватят изменения прямо в игре.", "Saved at once. Mods that watch their config file pick the change up in game."))}${CF.file ? T(" Файл: ", " File: ") + esc(CF.file) : ""}</p>`
+      + (cfgMod === "__ue4ss" ? `<button class="mini" onclick="api('/api/open',{what:'ue4ss_ini'})">${T("Открыть UE4SS-settings.ini целиком", "Open the whole UE4SS-settings.ini")}</button>` : "") : ""}</div></div>`;
+}
+// ---------- builds ----------
+function switchBuild(n) { closed(() => api('/api/build/switch', { name: n }).then(() => toast(T('Включена сборка ', 'Switched to build ') + n))); }
+$("#bsel").onchange = e => { const n = e.target.value; if (n === S.builds.active) return render(); ask(T(`Включить сборку «${n}»? Текущая будет отложена целиком, сейвы сначала скопируются.`, `Switch to build "${n}"? The current one is put aside as a whole; saves are copied first.`)).then(ok => ok ? switchBuild(n) : render()); };
+function Builds() {
+  const B = S.builds;
+  $("#main").innerHTML = `<h1>${T("Сборки", "Builds")}</h1><p class="lead">${T("Отдельные наборы модов для тестов. У каждой сборки свои моды (с настройками) и свои паки, переключение ничего не удаляет и при ошибке всё возвращает. Сохранения общие (Steam Cloud), перед каждым переключением делается их копия в MiseryBuilds\\_saves.", "Separate mod sets for testing. Each build has its own mods (with settings) and paks. Switching deletes nothing and rolls back on any error. Saves are shared (Steam Cloud); a copy goes to MiseryBuilds\\_saves before every switch.")}</p>
+    <div class="plate"><h2 style="margin-top:0">${T("Обмен с другом", "Share with a friend")}</h2>
+      <p class="lead">${T("Один код переносит, какие моды и паки включены, и все настройки модов. Другу: «Скопировать мой код», отправь ему, он вставляет у себя. Чего у него нет, лаунчер покажет списком.", "One code carries which mods and paks are on plus every mod's settings. Copy your code, send it, your friend pastes it. The launcher lists whatever is missing on their side.")}</p>
+      <div class="row"><button class="btn" onclick="shareCopy()">${T("Скопировать мой код", "Copy my code")}</button><button class="btn" onclick="sharePaste()">${T("Вставить код из буфера", "Paste code from clipboard")}</button></div>
+      <div id="shareres">${shareRes}</div></div>
+    <div class="plate"><div class="row"><input type="text" id="bn" placeholder="${T("Название новой сборки", "New build name")}">
+      <select id="bb" class="sel"><option value="copy">${T("копия текущей", "copy of the current one")}</option><option value="clean">${T("чистая (только системные моды)", "clean (system mods only)")}</option></select>
+      <button class="btn" onclick="const n=$('#bn').value.trim(); n&&closed(()=>api('/api/build/create',{name:n,base:$('#bb').value}).then(()=>{$('#bn').value='';toast(T('Сборка создана','Build created'))}))">${T("Создать", "Create")}</button></div></div>
+    ${B.list.map(n => `<div class="mrow ${n === B.active ? "ok" : ""}"><div></div><div class="mtext"><div class="name">${esc(n)}</div><div class="desc">${n === B.active ? T("Включена сейчас: игра запустится с ней", "Active: the game starts with it") : T("Отложена, в ней ничего не меняется", "Put aside, nothing in it changes")}</div></div>
+      ${n === B.active ? `<span class="tag green">${T("активна", "active")}</span>` : `<button class="btn" onclick="switchBuild('${js(n)}')">${T("Включить", "Switch")}</button>`}
+      <div class="tools">${n === B.active ? "" : `<button class="mini" onclick="ask(T('Удалить сборку ${js(n)} вместе с её модами? Это нельзя отменить.','Delete build ${js(n)} with its mods? This cannot be undone.')).then(o=>o&&closed(()=>api('/api/build/delete',{name:'${js(n)}'})))">${T("Удалить", "Delete")}</button>`}</div></div>`).join("")}`;
+}
+// ---------- diagnostics ----------
+function Diag() {
+  const b = S.bisect, when = t => t ? new Date(t * 1000).toLocaleString(loc()) : "—";
+  const bis = !b ? `<p>${T("Если что-то сломалось (меню не нажимается, вылеты, странное поведение), а лог молчит, лаунчер найдёт виновника сам: выключит половину подозреваемых модов и паков, а ты после каждого запуска скажешь, есть ли проблема. Для 16 модов хватит 4 запусков.", "If something is broken (menu does not click, crashes, odd behaviour) and the log says nothing, the launcher can find the culprit: it switches off half of the suspect mods and paks, and after each run you say whether the problem is still there. 16 mods take 4 runs.")}</p>
+      <button class="btn" onclick="closed(()=>api('/api/bisect/start'))">${T("Найти сломанный мод", "Find the broken mod")}</button>`
+    : b.done ? `<p class="big">${T("Виновник", "Culprit")}: ${esc(b.done)}</p><p>${T("Твой набор модов восстановлен. Выключи этот мод на вкладке «Моды».", "Your mod set is restored. Switch this mod off on the Mods tab.")}</p><button class="btn" onclick="api('/api/bisect/stop')">${T("Готово", "Done")}</button>`
+    : `<p>${T(`Шаг ${b.step}. Подозреваемых: ${b.suspects.length}. Сейчас <b>выключены</b>`, `Step ${b.step}. Suspects: ${b.suspects.length}. Now <b>off</b>`)}: ${esc(b.testing.map(x => x.replace(/^pak:[^|]*\|/, "") ).join(", "))}.</p>
+       <p>${T("Нажми «Играть», проверь проблему, закрой игру и ответь:", "Press Play, check for the problem, close the game and answer:")}</p>
+       <div class="row"><button class="btn" onclick="closed(()=>api('/api/bisect/answer',{works:true}))">${T("Проблемы нет", "No problem")}</button>
+       <button class="btn" onclick="closed(()=>api('/api/bisect/answer',{works:false}))">${T("Проблема осталась", "Still broken")}</button>
+       <button class="mini" onclick="api('/api/bisect/stop')">${T("Отменить и вернуть моды", "Cancel and restore mods")}</button></div>`;
+  const A = S.auto, out = r => r.crash ? `<span class="tag red">${T("вылет", "crash")}</span>` : r.hung ? `<span class="tag red">${T("зависла", "hung")}</span>` : r.errors.length ? `<span class="tag amber">${T("ошибки", "errors")}: ${esc(r.errors.join(", "))}</span>` : `<span class="tag green">${T("чисто", "clean")}</span>`;
+  const auto = A.running
+    ? `<p class="big">${esc(A.status)}</p><p class="desc">${T("Лаунчер сам запускает игру, ждёт, закрывает её и выключает половину подозреваемых. Не трогай игру, пока идёт проверка. Сохранения не загружаются.", "The launcher starts the game, waits, closes it and switches off half of the suspects. Leave the game alone while this runs. No save is loaded.")}</p>
+       <button class="mini" onclick="api('/api/auto/stop')">${T("Остановить и вернуть моды", "Stop and restore mods")}</button>`
+    : `${A.status ? `<p class="big">${esc(A.status)}</p>` : ""}
+       <div class="row"><label for="sym">${T("Что происходит:", "What happens:")}</label><select id="sym" class="sel" onchange="symV=this.value">${[["crash",T("игра вылетает", "the game crashes")],["hang",T("игра зависает", "the game hangs")],["errors",T("моды пишут ошибки", "mods log errors")],["any",T("любое из этого", "any of these")]].map(([v,t]) => `<option value="${v}" ${v === symV ? "selected" : ""}>${t}</option>`).join("")}</select>
+       <label for="settle">${T("Наблюдать после запуска:", "Watch after start:")}</label><select id="settle" class="sel" onchange="setV=+this.value">${[45,90,180,300].map(v => `<option ${v === setV ? "selected" : ""}>${v}</option>`).join("")}</select> ${T("с", "s")}
+       <button class="btn" onclick="closed(()=>api('/api/auto/start',{symptom:$('#sym').value,settle:+$('#settle').value}))">${T("Найти автоматически", "Find automatically")}</button></div>
+       <p class="desc">${T("Лаунчер сам будет запускать и закрывать игру, пока не найдёт виновника (для 16 модов это 5 запусков). Если проблема видна только глазами, например кнопки меню не нажимаются, используй ручной поиск ниже.", "The launcher will start and close the game until it finds the culprit (5 runs for 16 mods). If the problem can only be seen by eye, like menu buttons that do not click, use the manual search below.")}</p>`;
+  const hist = (A.history || []).length ? `<h2>${T("Запуски этой проверки", "Runs of this search")}</h2>` + A.history.map((r, i) => `<div class="issue ${r.problem ? "error" : "info"}">${i + 1}. ${r.off.length ? T("выключены: ", "off: ") + esc(r.off.map(x => x.replace(/^pak:[^|]*\|/, "")).join(", ")) : T("все моды включены", "all mods on")} → ${r.problem ? T("проблема есть", "problem") : T("проблемы нет", "no problem")}</div>`).join("") : "";
+  const sus = S.suspects.length ? `<h2 style="margin-top:0">${T("Подозреваемые по истории запусков", "Suspects from run history")}</h2><p class="desc">${T("Были включены во всех запусках с вылетом или зависанием. Чем чаще мод был и в чистых запусках, тем ниже он в списке.", "On in every run that crashed or hung. The more clean runs a mod was also in, the lower it ranks.")}</p>`
+    + S.suspects.map(s => `<div class="issue error"><b>${esc(s.name)}</b> — ${T(`в ${s.bad} из ${s.of} плохих запусков, в чистых: ${s.good}`, `in ${s.bad} of ${s.of} bad runs, clean runs: ${s.good}`)}</div>`).join("") : "";
+  const runs = S.runs.length ? S.runs.map(r => `<div class="issue info"><b>${when(r.t)}</b> ${out(r)} <span class="desc">${esc(r.build)} · ${T("модов", "mods")}: ${r.mods.length}</span></div>`).join("")
+    + `<button class="mini" onclick="ask(T('Очистить историю запусков?','Clear the run history?')).then(o=>o&&api('/api/runs/clear'))">${T("Очистить историю", "Clear history")}</button>` : `<div class="empty">${T("Пока пусто. Лаунчер записывает каждый запуск игры сам, когда открыт.", "Nothing yet. The launcher records every game run while it is open.")}</div>`;
+  $("#main").innerHTML = `<h1>${T("Диагностика", "Diagnostics")}</h1><p class="lead">${T("Лог от", "Log from")} ${when(S.log.logTime)} · ${esc(S.log.version || "")}</p>
+    <div class="plate"><h2 style="margin-top:0">${T("Автопоиск виновника", "Auto search")}</h2>${auto}${hist}</div>
+    ${sus ? `<div class="plate">${sus}</div>` : ""}
+    <div class="plate"><h2 style="margin-top:0">${T("Журнал действий", "Action journal")}</h2>${(S.journal || []).length ? `<div class="jr">${S.journal.slice(0, 40).map(e => `<div class="issue ${e.error ? "error" : "info"}"><b>${when(e.t)}</b> ${esc(e.text)}${e.error ? " — " + esc(e.error) : ""}${e.undo ? (e.undone ? ` <span class="dim">${T("откачено", "undone")}</span>` : ` <button class="mini" onclick="undoInst('${js(e.undo)}')">${T("Откатить", "Undo")}</button>`) : ""}</div>`).join("")}</div>` : `<div class="empty">${T("Пока пусто: тут будут установки модов, профили, сборки и другие изменения.", "Nothing yet: mod installs, profiles, builds and other changes show up here.")}</div>`}</div>
+    <div class="plate"><h2 style="margin-top:0">${T("История запусков", "Run history")}</h2>${runs}</div>
+    <div class="plate"><h2 style="margin-top:0">${T("Ручной поиск", "Manual search")}</h2>${bis}</div>
+    <div class="plate"><h2 style="margin-top:0">${T("Что не так в последнем запуске", "Problems in the last run")}</h2>${S.log.issues.length ? S.log.issues.map(i => `<div class="issue ${i.level}">${esc(i.text)}</div>`).join("") : `<div class="empty">${T("Ошибок в последнем логе нет.", "No errors in the last log.")}</div>`}</div>
+    <div class="plate"><h2 style="margin-top:0">${T("Вылеты", "Crashes")}</h2>${S.crashes.length ? S.crashes.map(c => `<div class="issue error"><b>${when(c.time)}</b>${c.count > 1 ? ` <span class="tag red">×${c.count}</span> <span class="dim">${T("с", "since")} ${when(c.first)}</span>` : ""} ${esc(c.summary || c.name)}<div><b>${T("Вероятная причина:", "Likely cause:")}</b> ${esc(c.cause || "")}</div>${c.logStale ? `<div class="dim">${T("Лог UE4SS этого запуска не сохранился: игру запустили снова раньше, чем лаунчер его скопировал. Какие моды ставили хуки, по нему не узнать.", "The UE4SS log of that run was not kept: the game was started again before the launcher copied it, so the hooks of that run are unknown.")}</div>` : ""}${c.hooks ? `<div><b>${T("Моды с хуками в этом запуске", "Mods with hooks in this run")}</b> ${T("(по логу и коду модов):", "(from the log and mod code):")}</div>` + c.hooks.map(h => `<div>${esc(h.mod)}: ${esc(h.names.join(", "))}${h.last.length ? `<pre>${esc(h.last.join("\n"))}</pre>` : ""}</div>`).join("") : ""}${c.hooksUnknown ? `<div class="dim">${T("Хуки, чей мод не определён", "Hooks with no known mod")}: ${esc(c.hooksUnknown.join(", "))}</div>` : ""}${c.lastMod ? `<div><b>${T("Последний мод в логе:", "Last mod in the log:")}</b> ${esc(c.lastMod)}</div>` : ""}${c.luaErrors ? `<pre>${esc(c.luaErrors.join("\n"))}</pre>` : ""}${c.stack ? `<details><summary>${T("Стек вызовов", "Call stack")}</summary><pre>${esc(c.stack.join("\n"))}</pre></details>` : ""}${c.tail ? `<details><summary>${T("Конец лога UE4SS перед вылетом", "End of the UE4SS log before the crash")}</summary><pre>${esc(c.tail.join("\n"))}</pre></details>` : ""}</div>`).join("") : `<div class="empty">${T("Отчётов о вылетах нет.", "No crash reports.")}</div>`}
+      <div class="row" style="margin-top:8px"><button class="mini" onclick="api('/api/open',{what:'crashes'})">${T("Папка вылетов", "Crashes folder")}</button><button class="mini" onclick="api('/api/open',{what:'log'})">${T("Открыть UE4SS.log", "Open UE4SS.log")}</button></div></div>
+    <div class="plate"><h2 style="margin-top:0">${T("Конец лога", "End of the log")}</h2><pre>${esc(S.log.last.join("\n"))}</pre></div>`;
+}
+// wrap every <select class="sel"> in a game-textured dropdown; the select keeps the value and fires its own onchange
+function gameSelects(root) {
+  root.querySelectorAll("select.sel").forEach(s => {
+    if (s.parentElement.classList.contains("gsel")) { const bt = s.parentElement.querySelector("button"), t = s.selectedOptions[0]?.textContent || ""; if (bt.textContent !== t) bt.textContent = t; return; }
+    const w = document.createElement("div"); w.className = "gsel"; s.replaceWith(w); w.appendChild(s);
+    const b = document.createElement("button"); b.type = "button"; b.textContent = s.selectedOptions[0]?.textContent || ""; w.appendChild(b);
+    if (s.id) b.setAttribute("aria-label", s.title || s.id);
+    const close = () => { w.querySelector("ul")?.remove(); document.removeEventListener("mousedown", out, true); };
+    const out = e => { if (!w.contains(e.target)) close(); };
+    b.onclick = () => {
+      if (w.querySelector("ul")) return close();
+      const ul = document.createElement("ul"); ul.setAttribute("role", "listbox");
+      [...s.options].forEach((o, i) => { const li = document.createElement("li"); li.textContent = o.textContent; li.setAttribute("role", "option");
+        if (i === s.selectedIndex) li.className = "on";
+        li.onmousedown = e => { e.preventDefault(); close(); if (s.selectedIndex !== i) { s.selectedIndex = i; b.textContent = o.textContent; s.dispatchEvent(new Event("change")); } };
+        ul.appendChild(li); });
+      w.appendChild(ul); document.addEventListener("mousedown", out, true);
+    };
+    b.onkeydown = e => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const i = Math.max(0, Math.min(s.options.length - 1, s.selectedIndex + (e.key === "ArrowDown" ? 1 : -1)));
+      if (i !== s.selectedIndex) { s.selectedIndex = i; b.textContent = s.options[i].textContent; s.dispatchEvent(new Event("change")); } } if (e.key === "Escape") close(); };
+  });
+}
+new MutationObserver(() => gameSelects(document.body)).observe(document.body, { childList: true, subtree: true });
+// no browser context menu or reload/print/find/zoom keys
+document.addEventListener("contextmenu", e => e.preventDefault());
+document.addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (k === "f5" || k === "f3" || k === "f7" || k === "f12" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "u", "s", "j", "+", "-", "=", "0"].includes(k))) e.preventDefault();
+});
+document.addEventListener("wheel", e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+$("#nav").onclick = e => { const b = e.target.closest("button"); if (b) go(b.dataset.tab); };
+$("#play").onclick = () => api("/api/launch").then(() => toast(T("Запускаю через Steam…", "Starting through Steam…")));
+statics(); load(true); setInterval(() => { if (!document.hidden) load(); else fetch("/api/state"); }, 2500);
+
+
+// ---------- share code between launchers ----------
+var shareRes = "", shareCode = "";
+async function shareCopy() {
+  const r = await fetch("/api/share/export", { method: "POST", body: "{}" }); const j = await r.json();
+  if (!r.ok) return toast(T("Ошибка: ", "Error: ") + j.error);
+  try { await navigator.clipboard.writeText(j.code); toast(T("Код скопирован, отправь его другу", "Code copied, send it to your friend")); }
+  catch { shareRes = `<p class="lead">${T("Скопируй код вручную:", "Copy the code by hand:")}</p><textarea readonly style="width:100%;height:80px">${esc(j.code)}</textarea>`; render(); }
+}
+async function sharePaste() {
+  let code = "";
+  try { code = await navigator.clipboard.readText(); } catch {}
+  if (!code.trim().startsWith("MISERY1:")) { shareRes = `<p class="lead">${T("В буфере нет кода. Вставь его сюда:", "No code in the clipboard. Paste it here:")}</p><textarea id="sharein" style="width:100%;height:80px"></textarea><div class="row"><button class="btn" onclick="shareCheck($('#sharein').value)">${T("Проверить", "Check")}</button></div>`; return render(); }
+  shareCheck(code);
+}
+async function shareCheck(code) {
+  const r = await fetch("/api/share/import", { method: "POST", body: JSON.stringify({ code }) }); const j = await r.json();
+  if (!r.ok) return toast(T("Ошибка: ", "Error: ") + j.error);
+  shareCode = code;
+  const li = (t, a, cls) => a.length ? `<div class="issue ${cls}"><b>${t}:</b> ${a.map(esc).join(", ")}</div>` : "";
+  const nothing = !j.on.length && !j.off.length && !j.settings.length;
+  shareRes = li(T("Не хватает (поставь их, иначе будет не как у друга)", "Missing (install them or the setup will differ)"), j.missing, "error") + li(T("Включатся", "Will be switched on"), j.on, "info") + li(T("Выключатся", "Will be switched off"), j.off, "warn") + li(T("Поменяются настройки", "Settings will change"), j.settings, "info")
+    + (nothing ? `<div class="empty">${j.missing.length ? T("Остальное уже совпадает.", "Everything else already matches.") : T("Всё уже как в коде.", "Everything already matches the code.")}</div>` : `<div class="row"><button class="btn" onclick="shareApply()">${T("Применить", "Apply")}</button><button class="mini" onclick="shareRes='';render()">${T("Отмена", "Cancel")}</button></div>`);
+  render();
+}
+function shareApply() { closed(() => api("/api/share/import", { code: shareCode, apply: true }).then(() => { shareRes = `<div class="empty">${T("Применено. Ничего не удалено: лишнее только выключено.", "Applied. Nothing was deleted: extras are only switched off.")}</div>`; render(); toast(T("Код применён", "Code applied")); })); }
+// ---------- profiles: which mods are on + every mod's settings ----------
+async function saveProf() { const n = $("#pn").value.trim(); if (!n) return toast(T("Впиши имя профиля", "Enter a profile name"));
+  if ((S.profiles || []).includes(n) && !(await ask(T(`Перезаписать профиль «${n}»?`, `Overwrite profile "${n}"?`)))) return;
+  api("/api/profile/save", { name: n }).then(() => toast(T(`Профиль «${n}» сохранён`, `Profile "${n}" saved`))); }
+async function loadProf(n) { if (await ask(T(`Включить профиль «${n}»? Моды и их настройки станут как в нём.`, `Load profile "${n}"? Mods and their settings will match it.`))) closed(() => api("/api/profile/load", { name: n }).then(() => { CF = null; cfgMod && openCfg(cfgMod); toast(T(`Профиль «${n}» включён`, `Profile "${n}" loaded`)); })); }
+async function delProf(n) { if (await ask(T(`Удалить профиль «${n}»? Моды не трогаются.`, `Delete profile "${n}"? Mods are not touched.`))) api("/api/profile/delete", { name: n }); }
+async function undoInst(s) { if (await ask(T("Откатить эту установку? Вернутся прежние версии, новые файлы уйдут в резервные копии.", "Undo this install? Previous versions come back, the new files go to backups."))) closed(() => api("/api/install/undo", { stamp: s }).then(() => toast(T("Откачено", "Undone")))); }
+// ---------- install: button or drop zip/7z/pak on the window ----------
+async function installFiles(fl) {
+  // an archive may bring its own config: ask whose settings win
+  const arch = [...fl].some(f => /\.(zip|7z)$/i.test(f.name));
+  const fresh = arch && await ask(T("Если мод уже стоит: оставить твои настройки или взять настройки из архива?", "If the mod is already installed: keep your settings or take the ones from the archive?"), T("Взять из архива", "From the archive"), T("Оставить мои", "Keep mine"));
+  for (const f of fl) {
+    toast(T("Ставлю ", "Installing ") + f.name + "…");
+    const r = await fetch("/api/install", { method: "POST", headers: { "X-Name": encodeURIComponent(f.name), "X-Keep": fresh ? "0" : "1" }, body: f });
+    const j = await r.json();
+    toast(r.ok ? T("Установлено: ", "Installed: ") + j.done.join(", ") : T("Ошибка: ", "Error: ") + j.error);
+  }
+  load(true);
+}
+let dragN = 0;
+addEventListener("dragenter", e => { if (e.dataTransfer.types.includes("Files")) { dragN++; $("#dropov").style.display = "flex"; } });
+addEventListener("dragleave", () => { if (--dragN <= 0) { dragN = 0; $("#dropov").style.display = "none"; } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => { e.preventDefault(); dragN = 0; $("#dropov").style.display = "none"; if (e.dataTransfer.files.length) closed(() => installFiles(e.dataTransfer.files)); });
+// no browser autofill/spellcheck popups: this is an app, not a web form
+new MutationObserver(() => document.querySelectorAll("input:not([autocomplete]),textarea:not([autocomplete])").forEach(e => { e.autocomplete = "off"; e.spellcheck = false; })).observe(document.body, { childList: true, subtree: true });
+</script>
+</body>
+</html>

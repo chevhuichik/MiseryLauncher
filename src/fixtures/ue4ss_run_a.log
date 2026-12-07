@@ -1,0 +1,11 @@
+[2026-12-07 01:40:00.7404830] Console created
+[2026-12-07 01:40:00.7455976] UE4SS - v4.0.0 - Git SHA #30afe5ff
+[2026-12-07 01:40:01.1000000] Starting Lua mod 'ModA'
+[2026-12-07 01:40:01.2000000] Starting Lua mod 'ModB'
+[2026-12-07 01:40:02.0510309] [RegisterHook] Registered native hook (1, 2) for Function /Script/UMG.UserWidget:AddToViewport
+[2026-12-07 01:40:03.1853806] [RegisterHook] Registered script hook (4, 4) for Function /Game/Kit/BP_SGKMasterCharacter.BP_SGKMasterCharacter_C:SGK Damage
+[2026-12-07 01:40:03.1854133] [Lua] [ModA] hooked /Game/Kit/BP_SGKMasterCharacter.BP_SGKMasterCharacter_C:SGK Damage
+[2026-12-07 01:40:03.3125200] [NotifyOnNewObject] Registered notification for /Script/Engine.BlueprintGeneratedClass
+[2026-12-07 01:40:08.0000000] [Lua] [ModA] hit 1
+[2026-12-07 01:40:09.0000000] [Lua] [ModB] widget shown
+[2026-12-07 01:59:50.0000000] [Lua] [ModA] hit 2

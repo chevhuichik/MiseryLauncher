@@ -1,0 +1,736 @@
+// Safety scenarios on temp dirs only: a fake game, a fake LOCALAPPDATA, a fake settings file.
+use crate::builds::*;
+use crate::core::*;
+use crate::diag::*;
+use crate::util::*;
+use serde_json::{json, Map, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+
+struct Fx {
+    _t: TempDir,
+    root: std::path::PathBuf,
+    p: Paths,
+    ctx: Ctx,
+}
+
+fn put(p: &Path, text: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+fn fx() -> Fx {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().to_path_buf();
+    let (game, local) = (root.join("game"), root.join("local"));
+    let p = Paths::new(&game, &local);
+    put(&p.modstxt, "BPModLoaderMod : 1\nModA : 1\nModB : 1\nModC : 1\n");
+    put(&p.mods.join("BPModLoaderMod/Scripts/main.lua"), "-- loader");
+    put(&p.mods.join("shared/lib.lua"), "-- lib");
+    for m in ["ModA", "ModB", "ModC"] {
+        put(&p.mods.join(m).join("Scripts/main.lua"), &format!("print('{}')", m));
+        put(&p.mods.join(m).join("data.bin"), m);
+    }
+    put(&p.mods.join("ModA/config.ini"), "[x]\nk=1\n");
+    put(&p.paks.join("MISERY-Windows.pak"), "game");
+    put(&p.paks.join("global.utoc"), "game");
+    for f in ["Alpha_P.pak", "Alpha_P.ucas", "Alpha_P.utoc"] {
+        put(&p.paks.join(f), f);
+    }
+    put(&p.paks.join("~mods/Beta_P.pak"), "beta");
+    put(&p.paks.join("~mods/Off_P.pak.off"), "off");
+    put(&p.paks.join("LogicMods/Gamma_P.pak"), "gamma");
+    put(&p.paks.join("LogicMods/Gamma_P.sig"), "sig");
+    put(&local.join("MISERY/Saved/SaveGames/slot1.sav"), "save");
+    let cfg = root.join("appdata/settings.json");
+    put(&cfg, &json!({"game": path_str(&game)}).to_string());
+    let hooks = Hooks {
+        rename: Box::new(|a, b| fs::rename(a, b)),
+        launch: Box::new(|| Ok(())),
+        proc: Box::new(|| Proc::None),
+        running: Box::new(|| false),
+        kill: Box::new(|| {}),
+        judge: Box::new(|_, _, _| Judge { crash: false, errors: vec![] }),
+    };
+    let mut ctx = Ctx::new(cfg, local, hooks);
+    ctx.tick = Duration::from_millis(1);
+    ctx.pause = Duration::from_millis(1);
+    Fx { _t: t, root, p, ctx }
+}
+
+/// structure + content hash of a tree; MiseryBuilds/_saves (the save backups a switch makes on purpose) is skipped
+fn tree(d: &Path, out: &mut Vec<String>, base: &Path) {
+    let mut names: Vec<_> = fs::read_dir(d).unwrap().flatten().collect();
+    names.sort_by_key(|e| e.file_name());
+    for e in names {
+        let p = e.path();
+        let r = rel(&p, base);
+        if r.ends_with("_saves") {
+            continue;
+        }
+        if p.is_dir() {
+            out.push(format!("D {}", r));
+            tree(&p, out, base);
+        } else {
+            let mut h = DefaultHasher::new();
+            fs::read(&p).unwrap().hash(&mut h);
+            out.push(format!("F {} {:x}", r, h.finish()));
+        }
+    }
+}
+
+fn snap(f: &Fx) -> Vec<String> {
+    let mut v = vec![];
+    tree(&f.root.join("game"), &mut v, &f.root);
+    tree(&f.root.join("local"), &mut v, &f.root);
+    v
+}
+
+fn with_build(base: &str) -> Fx {
+    let f = fx();
+    set_active(&f.p, "Main").unwrap();
+    build_create(&f.p, &json!("Alt"), base).unwrap();
+    f
+}
+
+#[test]
+fn build_switch_failure_at_every_move_restores_tree() {
+    for base in ["clean", "copy"] {
+        // count the moves of a successful switch
+        let mut f = with_build(base);
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        f.ctx.hooks.rename = Box::new(move |a, b| {
+            n2.fetch_add(1, Ordering::SeqCst);
+            fs::rename(a, b)
+        });
+        build_switch(&f.ctx, &f.p, "Alt").unwrap();
+        let total = n.load(Ordering::SeqCst);
+        assert!(total >= 9, "{} moves for {}", total, base);
+        for k in 1..=total {
+            let mut f = with_build(base);
+            let before = snap(&f);
+            let c = Arc::new(AtomicUsize::new(0));
+            f.ctx.hooks.rename = Box::new(move |a, b| {
+                if c.fetch_add(1, Ordering::SeqCst) + 1 == k {
+                    Err(std::io::Error::other("injected failure"))
+                } else {
+                    fs::rename(a, b)
+                }
+            });
+            let e = build_switch(&f.ctx, &f.p, "Alt").unwrap_err();
+            assert!(e.contains("injected"), "{}", e);
+            assert_eq!(snap(&f), before, "tree changed after a failure at move {} ({})", k, base);
+            assert_eq!(active_build(&f.p), "Main");
+        }
+    }
+}
+
+#[test]
+fn build_round_trip_restores_every_byte() {
+    for base in ["clean", "copy"] {
+        let f = with_build(base);
+        let before = snap(&f);
+        build_switch(&f.ctx, &f.p, "Alt").unwrap();
+        assert_eq!(active_build(&f.p), "Alt");
+        if base == "clean" {
+            assert!(!f.p.mods.join("ModA").exists());
+            assert!(paks(&f.p).is_empty());
+        }
+        assert_ne!(snap(&f), before);
+        build_switch(&f.ctx, &f.p, "Main").unwrap();
+        assert_eq!(active_build(&f.p), "Main");
+        assert_eq!(snap(&f), before, "round trip changed bytes ({})", base);
+        // the save backup that each switch makes on purpose
+        let bk = fs::read_dir(broot(&f.p).join("_saves")).unwrap().count();
+        assert!(bk >= 1);
+    }
+}
+
+#[test]
+fn build_names_are_validated() {
+    let f = with_build("clean");
+    put(&broot(&f.p).join("_saves/x/slot.sav"), "keep");
+    build_create(&f.p, &json!("Beta"), "clean").unwrap();
+    let before = snap(&f);
+    let e = build_create(&f.p, &json!("beta"), "copy").unwrap_err();
+    assert_eq!(e, "Сборка с таким именем уже есть");
+    assert!(build_create(&f.p, &json!("main"), "copy").is_err()); // clashes with the active build too
+    assert!(f.p.game.join("MiseryBuilds/Beta/Mods").is_dir());
+    for bad in ["", "..", "_x", " . "] {
+        assert_eq!(build_create(&f.p, &json!(bad), "clean").unwrap_err(), "Недопустимое имя сборки", "{:?}", bad);
+    }
+    assert_eq!(snap(&f), before);
+    for bad in ["", "..", "_saves", "Main", "nope"] {
+        assert!(build_delete(&f.p, bad).is_err(), "{:?}", bad);
+    }
+    assert_eq!(snap(&f), before, "a refused delete touched the tree");
+    assert_eq!(fs::read_to_string(broot(&f.p).join("_saves/x/slot.sav")).unwrap(), "keep");
+    build_delete(&f.p, "Beta").unwrap();
+    assert!(!f.p.game.join("MiseryBuilds/Beta").exists());
+    assert!(f.p.game.join("MiseryBuilds/Alt/Mods").is_dir());
+}
+
+fn pak_on(f: &Fx, rel: &str) -> bool {
+    f.p.paks.join(rel).is_file()
+}
+
+#[test]
+fn bisect_finds_culprit_and_restores() {
+    for (culprit, id, expect) in [("pak", "pak:~mods|Beta_P", "Beta_P (пак)"), ("lua", "ModB", "ModB"), ("last", "pak:LogicMods|Gamma_P", "Gamma_P (пак)")] {
+        let f = fx();
+        let orig_state = read_modstxt(&f.p).unwrap();
+        let orig_paks: Vec<_> = paks(&f.p).iter().map(|x| (x.dir.clone(), x.name.clone(), x.on)).collect();
+        let before = snap(&f);
+        bisect_start(&f.ctx, &f.p).unwrap();
+        let mut steps = 0;
+        loop {
+            let b = Bisect::from_value(&bisect_state(&f.ctx));
+            if b.done.is_some() {
+                assert_eq!(b.done.as_deref(), Some(expect), "{}", culprit);
+                break;
+            }
+            steps += 1;
+            assert!(steps < 20);
+            // the "game" is broken while the culprit is enabled
+            let off = if let Some(r) = id.strip_prefix("pak:") {
+                let (d, n) = r.split_once('|').unwrap();
+                !pak_on(&f, &format!("{}/{}.pak", d, n))
+            } else {
+                !read_modstxt(&f.p).unwrap().1[id]
+            };
+            bisect_answer(&f.ctx, &f.p, off).unwrap();
+        }
+        assert_eq!(read_modstxt(&f.p).unwrap().1, orig_state.1);
+        let now: Vec<_> = paks(&f.p).iter().map(|x| (x.dir.clone(), x.name.clone(), x.on)).collect();
+        assert_eq!(now, orig_paks);
+        // only mods.txt (rewritten in the same order) and its backup may differ
+        let after = snap(&f);
+        let diff: Vec<_> = after.iter().filter(|l| !before.contains(l)).collect();
+        assert!(diff.iter().all(|l| l.contains("mods.txt")), "{:?}", diff);
+    }
+}
+
+#[test]
+fn bisect_stop_restores() {
+    let f = fx();
+    let live = paks(&f.p).iter().filter(|x| x.on).count();
+    bisect_start(&f.ctx, &f.p).unwrap();
+    assert!(paks(&f.p).iter().filter(|x| x.on).count() < live || read_modstxt(&f.p).unwrap().1.values().any(|v| !*v));
+    bisect_stop(&f.ctx, &f.p).unwrap();
+    assert!(read_modstxt(&f.p).unwrap().1.values().all(|v| *v));
+    assert_eq!(paks(&f.p).iter().filter(|x| x.on).count(), live);
+    assert_eq!(bisect_state(&f.ctx), Value::Null);
+}
+
+fn cfg_mod(f: &Fx, name: &str, file: &str, text: &str) {
+    put(&f.p.mods.join(name).join(file), text);
+}
+
+fn vals(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+
+#[test]
+fn config_lua_ini_json_and_annotated() {
+    let f = fx();
+    // lua
+    cfg_mod(&f, "L", "Scripts/config.lua", "-- Master switch\nEnabled = true,  -- turn on\nSpeed = 1.5, -- speed factor\nName = \"abc\"\nlocal x = 5\n");
+    let r = read_config(&f.p, "L").unwrap();
+    let fl = r["fields"].as_array().unwrap();
+    assert_eq!(fl.len(), 3);
+    assert_eq!((fl[0]["type"].as_str(), fl[0]["label"].as_str(), fl[0]["value"].as_str()), (Some("bool"), Some("turn on"), Some("true")));
+    assert_eq!(fl[1]["label"], "speed factor");
+    assert_eq!(fl[2]["value"], "abc");
+    write_config(&f.p, "L", &vals(json!({"Enabled": false, "Speed": "2.5", "Name": "xyz"}))).unwrap();
+    let t = fs::read_to_string(f.p.mods.join("L/Scripts/config.lua")).unwrap();
+    assert_eq!(t, "-- Master switch\nEnabled = false,  -- turn on\nSpeed = 2.5, -- speed factor\nName = \"xyz\"\nlocal x = 5\n");
+    assert!(f.p.mods.join("L/Scripts/config.lua.launcher_bak").is_file());
+    // plain ini
+    cfg_mod(&f, "I", "config.ini", "# global comment\n[General]\n# speed of things\nSpeed = 5\nDebug=true\n; semi comment\n[Other]\nName = foo\n");
+    let r = read_config(&f.p, "I").unwrap();
+    let fl = r["fields"].as_array().unwrap();
+    assert_eq!(fl.len(), 3);
+    assert_eq!((fl[0]["label"].as_str(), fl[0]["cat"].as_str()), (Some("speed of things"), Some("General")));
+    assert_eq!((fl[1]["type"].as_str(), fl[2]["cat"].as_str()), (Some("bool"), Some("Other")));
+    write_config(&f.p, "I", &vals(json!({"Speed": "7", "Debug": false, "Name": "bar"}))).unwrap();
+    let t = fs::read_to_string(f.p.mods.join("I/config.ini")).unwrap();
+    assert_eq!(t, "# global comment\n[General]\n# speed of things\nSpeed = 7\nDebug=false\n; semi comment\n[Other]\nName = bar\n");
+    // flat json
+    cfg_mod(&f, "J", "config.json", r#"{"a": true, "b": 1, "c": "s", "d": 1.5, "e": [1]}"#);
+    let r = read_config(&f.p, "J").unwrap();
+    assert_eq!(r["fields"].as_array().unwrap().len(), 4);
+    write_config(&f.p, "J", &vals(json!({"a": "false", "b": "3", "c": "zz", "d": "2.5", "e": "ignored?"}))).unwrap();
+    let j: Value = serde_json::from_str(&fs::read_to_string(f.p.mods.join("J/config.json")).unwrap()).unwrap();
+    assert_eq!((j["a"].clone(), j["b"].clone(), j["c"].clone(), j["d"].clone()), (json!(false), json!(3), json!("zz"), json!(2.5)));
+    // annotated ini
+    // "; @desc" / "; @version" (MiseryCfg header lines for the in-game panel) are skipped and kept on write
+    let ann = "; @title My Mod\n; @desc What it does\n; @version 1.2\n[Main]\n; @category Main Visual\n; @bool Enable glow\n; @desc not a label\nGlow = true\n; @number 0 10 0.5 Strength\nStrength = 3\n; plain note\nOther = x\n";
+    cfg_mod(&f, "N", "settings.ini", ann);
+    let r = read_config(&f.p, "N").unwrap();
+    assert_eq!(r["title"], "My Mod");
+    let fl = r["fields"].as_array().unwrap();
+    assert_eq!((fl[0]["type"].as_str(), fl[0]["label"].as_str(), fl[0]["cat"].as_str()), (Some("bool"), Some("Enable glow"), Some("Visual")));
+    assert_eq!((fl[1]["type"].as_str(), fl[1]["min"].as_f64(), fl[1]["max"].as_f64(), fl[1]["step"].as_f64(), fl[1]["label"].as_str()), (Some("number"), Some(0.0), Some(10.0), Some(0.5), Some("Strength")));
+    assert_eq!(fl[2]["label"], "plain note");
+    write_config(&f.p, "N", &vals(json!({"Glow": false, "Strength": "7"}))).unwrap();
+    let t = fs::read_to_string(f.p.mods.join("N/settings.ini")).unwrap();
+    assert_eq!(t, ann.replace("Glow = true", "Glow = false").replace("Strength = 3", "Strength = 7"));
+    // no config at all
+    assert_eq!(read_config(&f.p, "ModB").unwrap()["file"], Value::Null);
+}
+
+#[test]
+fn engine_ini_sets_only_write_listed_keys() {
+    let f = fx();
+    let s = ini_set(&f.ctx, &f.p, "__ue4ss").unwrap();
+    put(&f.p.ue4ss.join("UE4SS-settings.ini"), "[Debug]\n; note\nConsoleEnabled = 1\nUnlisted = keep\n");
+    let r = read_ini_set(&s, "__ue4ss").unwrap();
+    assert_eq!(r["fields"].as_array().unwrap().len(), 1);
+    write_ini_set(&s, "__ue4ss", &vals(json!({"Debug|ConsoleEnabled": false, "Debug|Unlisted": "boom", "General|UseCache": true, "Nope|x": 1}))).unwrap();
+    let t = fs::read_to_string(f.p.ue4ss.join("UE4SS-settings.ini")).unwrap();
+    assert_eq!(t, "[Debug]\n; note\nConsoleEnabled = 0\nUnlisted = keep\n\n[General]\nUseCache=1\n");
+    let e = ini_set(&f.ctx, &f.p, "__engine").unwrap();
+    let r = read_ini_set(&e, "__engine").unwrap();
+    assert_eq!(r["fields"].as_array().unwrap().len(), 9); // engine cvars are always offered
+    assert_eq!(r["fields"][0]["unset"], true);
+}
+
+struct Fake {
+    running: bool,
+    calls: usize,
+    launches: usize,
+}
+
+#[test]
+fn auto_search_finds_broken_pak_and_restores() {
+    let mut f = fx();
+    let orig_state = read_modstxt(&f.p).unwrap().1;
+    let orig_paks: Vec<_> = paks(&f.p).iter().map(|x| (x.dir.clone(), x.name.clone(), x.on)).collect();
+    let fake = Arc::new(Mutex::new(Fake { running: false, calls: 0, launches: 0 }));
+    let broken = f.p.paks.join("~mods/Beta_P.pak");
+    let (b1, b2, log) = (broken.clone(), broken.clone(), f.p.log.clone());
+    let (f1, f2, f3) = (fake.clone(), fake.clone(), fake.clone());
+    f.ctx.hooks.launch = Box::new(move || {
+        let mut s = f1.lock().unwrap();
+        *s = Fake { running: true, calls: 0, launches: s.launches + 1 };
+        std::thread::sleep(Duration::from_millis(40)); // file times tick coarser than SystemTime
+        fs::write(&log, "UE4SS log").map_err(e2s)
+    });
+    f.ctx.hooks.proc = Box::new(move || {
+        let mut s = f2.lock().unwrap();
+        if !s.running {
+            return Proc::None;
+        }
+        s.calls += 1;
+        if s.calls > 1 && b1.is_file() {
+            s.running = false; // the fake game crashes while the broken pak is enabled
+            Proc::None
+        } else {
+            Proc::Ok
+        }
+    });
+    f.ctx.hooks.kill = Box::new(move || f3.lock().unwrap().running = false);
+    f.ctx.hooks.judge = Box::new(move |_, _, _| Judge { crash: b2.is_file(), errors: vec![] });
+    auto_search(&f.ctx, "crash", 0.0);
+    let a = lk(&f.ctx.auto);
+    assert_eq!(a.status, "Виновник: Beta_P (пак)");
+    assert!(!a.running);
+    assert_eq!(a.history.len(), fake.lock().unwrap().launches);
+    assert_eq!(a.history[0]["problem"], true);
+    drop(a);
+    assert_eq!(read_modstxt(&f.p).unwrap().1, orig_state);
+    let now: Vec<_> = paks(&f.p).iter().map(|x| (x.dir.clone(), x.name.clone(), x.on)).collect();
+    assert_eq!(now, orig_paks);
+    assert_eq!(f.ctx.load_cfg()["bisect"]["done"], "Beta_P (пак)");
+    assert_eq!(f.ctx.load_cfg()["runs"].as_array().unwrap().len(), fake.lock().unwrap().launches);
+
+    // no problem with all mods -> nothing is touched
+    let mut f = fx();
+    f.ctx.hooks.proc = Box::new(|| Proc::Ok);
+    let lp = f.p.log.clone();
+    put(&lp, "log");
+    f.ctx.hooks.launch = Box::new(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        fs::write(&lp, "again").map_err(e2s)
+    });
+    let before = snap(&f);
+    auto_search(&f.ctx, "crash", 0.0);
+    assert!(lk(&f.ctx.auto).status.starts_with("Со всеми модами проблема не повторилась"));
+    let after = snap(&f);
+    assert!(after.iter().filter(|l| !before.contains(l)).all(|l| l.contains("UE4SS.log")), "only the log may change");
+    assert_eq!(after.len(), before.len());
+}
+
+#[test]
+fn api_basics() {
+    let mut f = fx();
+    let p = f.p.clone();
+    f.ctx.hooks.running = Box::new(|| true); // game "running"
+    let ctx = Arc::new(f.ctx);
+    let (c, v) = crate::server::post(&ctx, "/api/build/create", &json!({"name": "X"}));
+    assert_eq!((c, v["error"].as_str()), (409, Some("Сначала закрой игру")));
+    let (c, v) = crate::server::post(&ctx, "/api/nope", &json!({}));
+    assert_eq!((c, v["error"].as_str()), (404, Some("unknown")));
+    let st = crate::server::state(&ctx, &p).unwrap();
+    for k in ["paths", "mods", "log", "crashes", "paks", "running", "profiles", "bisect", "auto", "runs", "suspects", "builds", "vanilla", "ue4ss"] {
+        assert!(st.get(k).is_some(), "{}", k);
+    }
+    assert_eq!(st["running"], true);
+    assert_eq!(st["mods"].as_array().unwrap().len(), 4 + 4); // 4 lua mods (shared hidden) + 4 pak mods
+    let (c, _) = crate::server::post(&ctx, "/api/toggle", &json!({"name": "ModA", "on": false}));
+    assert_eq!(c, 200);
+    assert_eq!(read_modstxt(&p).unwrap().1["ModA"], false);
+    assert!(p.modstxt.with_file_name("mods.txt.launcher_bak").is_file());
+    let (c, _) = crate::server::post(&ctx, "/api/profile/save", &json!({"name": "p1"}));
+    assert_eq!(c, 200);
+    let (c, _) = crate::server::post(&ctx, "/api/toggle", &json!({"name": "ModA", "on": true}));
+    assert_eq!(c, 200);
+    let (c, _) = crate::server::post(&ctx, "/api/profile/load", &json!({"name": "p1"}));
+    assert_eq!(c, 200);
+    assert_eq!(read_modstxt(&p).unwrap().1["ModA"], false);
+    let (c, v) = crate::server::post(&ctx, "/api/config/get", &json!({"name": "ModA"}));
+    assert_eq!((c, v["file"].as_str()), (200, Some("ModA\\config.ini")));
+}
+
+#[test]
+fn install_zip_and_pak() {
+    let f = fx();
+    let src = f.root.join("src");
+    put(&src.join("NewMod/Scripts/main.lua"), "-- new");
+    put(&src.join("ModA/Scripts/main.lua"), "-- updated");
+    put(&src.join("extra_P.pak"), "pak");
+    let zip = f.root.join("m.zip");
+    let ok = std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&src).args(["NewMod", "ModA", "extra_P.pak"]).status().unwrap();
+    assert!(ok.success());
+    let (done, st) = crate::install::install(&f.p, "m.zip", &fs::read(&zip).unwrap(), true).unwrap();
+    assert_eq!(done.len(), 3, "{:?}", done);
+    assert_eq!(fs::read_to_string(f.p.mods.join("ModA/Scripts/main.lua")).unwrap(), "-- updated");
+    assert!(!f.p.mods.join("ModA/config.ini").exists()); // old folder moved to backup, not merged
+    assert!(walk_files(&broot(&f.p).join("_replaced")).iter().any(|x| x.ends_with("config.ini")));
+    assert!(f.p.paks.join("~mods/extra_P.pak").is_file());
+    assert_eq!(read_modstxt(&f.p).unwrap().1.get("NewMod"), Some(&true));
+    crate::install::install(&f.p, "solo_P.utoc", b"x", true).unwrap();
+    assert!(f.p.paks.join("~mods/solo_P.utoc").is_file());
+    assert!(crate::install::install(&f.p, "junk.zip", b"not a zip", true).is_err());
+    // shared libs come along file by file; the framework's other shared files stay
+    put(&f.p.mods.join("shared/framework.lua"), "-- fw");
+    let s2 = f.root.join("src2");
+    put(&s2.join("ue4ss/Mods/CamMod/Scripts/main.lua"), "-- cam");
+    put(&s2.join("ue4ss/Mods/shared/MiseryKit.lua"), "-- kit");
+    let z2 = f.root.join("c.zip");
+    assert!(std::process::Command::new("tar").arg("-a").arg("-cf").arg(&z2).arg("-C").arg(&s2).arg("ue4ss").status().unwrap().success());
+    let (d2, _) = crate::install::install(&f.p, "c.zip", &fs::read(&z2).unwrap(), true).unwrap();
+    assert_eq!(fs::read_to_string(f.p.mods.join("shared/MiseryKit.lua")).unwrap(), "-- kit", "{:?}", d2);
+    assert!(f.p.mods.join("shared/framework.lua").is_file() && f.p.mods.join("CamMod/Scripts/main.lua").is_file());
+
+    // undo puts ModA back and removes NewMod and the pak
+    crate::install::undo(&f.p, &st).unwrap();
+    assert_eq!(fs::read_to_string(f.p.mods.join("ModA/config.ini")).unwrap(), "[x]
+k=1
+");
+    assert!(!f.p.mods.join("NewMod").exists() && !f.p.paks.join("~mods/extra_P.pak").exists());
+    assert!(crate::install::undo(&f.p, &st).is_err());
+}
+
+#[test]
+fn install_keeps_settings_and_replaces_old_pak() {
+    let f = fx();
+    put(&f.p.mods.join("ModA/config.ini"), "[x]
+k=7
+");
+    let src = f.root.join("src");
+    put(&src.join("ModA/Scripts/main.lua"), "-- v2");
+    put(&src.join("ModA/config.ini"), "[x]
+k=1
+new=5
+");
+    let zip = f.root.join("a.zip");
+    assert!(std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&src).arg("ModA").status().unwrap().success());
+    crate::install::install(&f.p, "a.zip", &fs::read(&zip).unwrap(), true).unwrap();
+    assert_eq!(fs::read_to_string(f.p.mods.join("ModA/config.ini")).unwrap(), "[x]
+k=7
+new=5
+");
+    // "take the archive's settings": new values win
+    crate::install::install(&f.p, "a.zip", &fs::read(&zip).unwrap(), false).unwrap();
+    assert!(fs::read_to_string(f.p.mods.join("ModA/config.ini")).unwrap().contains("k=1"));
+    // archive with only config.default.ini: the user's value goes to a fresh config.ini, the default stays untouched
+    put(&f.p.mods.join("ModA/config.ini"), "[x]
+k=7
+");
+    fs::remove_file(src.join("ModA/config.ini")).unwrap();
+    put(&src.join("ModA/config.default.ini"), "[x]
+k=1
+");
+    let zd = f.root.join("d.zip");
+    assert!(std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zd).arg("-C").arg(&src).arg("ModA").status().unwrap().success());
+    crate::install::install(&f.p, "d.zip", &fs::read(&zd).unwrap(), true).unwrap();
+    assert!(fs::read_to_string(f.p.mods.join("ModA/config.ini")).unwrap().contains("k=7"));
+    assert!(fs::read_to_string(f.p.mods.join("ModA/config.default.ini")).unwrap().contains("k=1"));
+    put(&f.p.paks.join("~mods/Gun_v1.0_P.pak"), "old");
+    put(&f.p.paks.join("~mods/Gun2_P.pak"), "other");
+    crate::install::install(&f.p, "Gun_v1.1_P.pak", b"new", true).unwrap();
+    assert!(!f.p.paks.join("~mods/Gun_v1.0_P.pak").exists());
+    assert!(f.p.paks.join("~mods/Gun2_P.pak").exists());
+    assert_eq!(crate::install::pak_key("Foo-2.0_P"), "foo_p");
+}
+
+#[test]
+fn journal_records_actions() {
+    let f = fx();
+    let ctx = Arc::new(f.ctx);
+    crate::server::post(&ctx, "/api/toggle", &json!({"name": "ModB", "on": false}));
+    crate::server::post(&ctx, "/api/profile/load", &json!({"name": "nope"}));
+    let j = ctx.load_cfg()["journal"].as_array().unwrap().clone();
+    assert_eq!(j.len(), 2);
+    assert_eq!(j[0]["text"], "Мод ModB выключен");
+    assert!(j[1]["error"].is_string());
+}
+
+#[test]
+fn journal_text_follows_language() {
+    // written while the UI was English, shown now (tests run in Russian)
+    let e = crate::server::journal_lang(json!({"t": 1, "text": "Mod ModB off", "url": "/api/toggle", "a": {"name": "ModB", "on": false}}));
+    assert_eq!(e["text"], "Мод ModB выключен");
+    assert_eq!(crate::server::journal_lang(json!({"text": "Game started"}))["text"], "Запуск игры");
+    assert_eq!(crate::server::journal_lang(json!({"text": "something else"}))["text"], "something else");
+}
+
+#[test]
+fn share_code_round_trip() {
+    let a = fx();
+    let code = crate::share::export(&a.p).unwrap();
+    let b = fx();
+    put(&b.p.mods.join("ModA/config.ini"), "[x]
+k=9
+");
+    fs::remove_dir_all(b.p.mods.join("ModC")).unwrap();
+    put(&b.p.mods.join("Extra/Scripts/main.lua"), "--");
+    put(&b.p.modstxt, "BPModLoaderMod : 1
+ModA : 0
+ModB : 1
+Extra : 1
+");
+    let pre = crate::share::import(&b.p, &code, false).unwrap();
+    assert_eq!(pre["missing"], json!(["мод ModC"]));
+    assert_eq!(pre["on"], json!(["ModA"]));
+    assert_eq!(pre["off"], json!(["Extra"]));
+    assert_eq!(pre["settings"], json!(["ModA"]));
+    assert_eq!(read_modstxt(&b.p).unwrap().1.get("ModA"), Some(&false)); // preview changes nothing
+    crate::share::import(&b.p, &code, true).unwrap();
+    let st = read_modstxt(&b.p).unwrap().1;
+    assert_eq!((st.get("ModA"), st.get("Extra")), (Some(&true), Some(&false)));
+    assert_eq!(fs::read_to_string(b.p.mods.join("ModA/config.ini")).unwrap(), "[x]
+k=1
+");
+    assert!(crate::share::import(&b.p, "hello", false).is_err());
+    assert!(crate::share::import(&b.p, "MISERY1:@@@", false).is_err());
+}
+
+#[test]
+fn config_reset_to_defaults() {
+    let f = fx();
+    assert!(!has_defaults(&f.p, "ModA"));
+    assert!(reset_config(&f.p, "ModA").is_err());
+    put(&f.p.mods.join("ModA/config.ini"), "; @bool On\nOn=false\n; @number 0 9 1 Size\nSize=7\n");
+    put(&f.p.mods.join("ModA/config.default.ini"), "; Defaults of A\nOn=true\nSize=3\n");
+    assert!(has_defaults(&f.p, "ModA"));
+    reset_config(&f.p, "ModA").unwrap();
+    let t = fs::read_to_string(f.p.mods.join("ModA/config.ini")).unwrap();
+    assert!(t.contains("On=true") && t.contains("Size=3") && t.contains("@number 0 9 1 Size"), "{}", t);
+}
+
+#[test]
+fn crash_cause_guesses() {
+    use crate::core::crash_cause;
+    assert!(crash_cause("Unhandled Exception: EXCEPTION_ACCESS_VIOLATION reading address 0xffffffffffffffff", "ntdll", "").contains("удалённому"));
+    assert!(crash_cause("x", "nvwgf2umx.dll!0x1", "").contains("Видеокарта"));
+    assert!(crash_cause("x", "UE4SS.dll!lua_pcall", "").contains("UE4SS"));
+    assert!(crash_cause("x", "y", "").contains("не определить"));
+}
+
+#[test]
+fn lint_finds_kept_objects() {
+    use crate::lint::lint_text;
+    let bad = "local cachedCam = nil\nlocal function T()\n    cachedCam = FindFirstOf(\"CameraComponent\")\nend\nlocal shots = {}\nRegisterHook(\"x\", function(ctx)\n    shots[#shots + 1] = ctx:get()\nend)\n";
+    let f = lint_text(bad);
+    let names: Vec<&str> = f.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!(names, vec!["cachedCam", "shots"], "{:?}", names);
+    let good = "local camPath = nil\nlocal function T(pawn)\n    camPath = Kit.PathOf(pawn.FirstPersonCamera)\n    local cam = StaticFindObject(camPath)\n    hudAddr = hud:GetAddress()\nend\n";
+    assert!(lint_text(good).is_empty(), "{:?}", lint_text(good).iter().map(|x| x.name.clone()).collect::<Vec<_>>());
+}
+
+// ---------- crash capture and diagnosis ----------
+const FX_XML: &str = include_str!("fixtures/crash.xml");
+const FX_LOG_A: &str = include_str!("fixtures/ue4ss_run_a.log");
+const FX_LOG_B: &str = "[2026-12-07 01:59:59.7404830] Console created\n[2026-12-07 01:59:59.9000000] [Lua] [ModC] new run\n";
+
+/// a crash report folder whose report was written at the local time `at` ("[2026-12-07 01:59:53]")
+fn crash_dir(f: &Fx, name: &str, at: &str, hash: &str) -> std::path::PathBuf {
+    let d = f.p.crashes.join(name);
+    let x = d.join("CrashContext.runtime-xml");
+    put(&x, &FX_XML.replace("HASH_PLACEHOLDER", hash));
+    let t = std::time::UNIX_EPOCH + Duration::from_secs_f64(log_ts(at).unwrap());
+    fs::File::options().write(true).open(&x).unwrap().set_modified(t).unwrap();
+    d
+}
+
+#[test]
+fn log_timestamps_are_local_time() {
+    let a = log_ts("[2026-12-07 01:59:53.9450192] x").unwrap();
+    let b = log_ts("[2026-12-07 02:00:00] x").unwrap();
+    assert!((b - a - 6.0549808).abs() < 1e-3, "{}", b - a);
+    // within a day of the same wall clock read as UTC (1796608800 = 2026-12-07 02:00:00Z)
+    assert!((b - 1_796_608_800.0).abs() < 15.0 * 3600.0, "{}", b);
+    assert!(log_ts("Console created").is_none());
+}
+
+#[test]
+fn callback_stack_and_hooks_are_recognised() {
+    let stack = FX_XML.split("<PCallStack>").nth(1).unwrap().split("</PCallStack>").next().unwrap();
+    assert_eq!(stack_frames(stack).len(), 13);
+    assert_eq!(stack_frames(stack)[0], ("UE4SS".to_string(), "afddca".to_string()));
+    assert!(lua_callback_stack(stack));
+    assert_eq!(crash_cause("x", stack, ""), cause_callback());
+    // UE4SS on top but no frame comes round again, or no game frame under it: not this pattern
+    assert!(!lua_callback_stack("UE4SS 0x1 + a\nUE4SS 0x1 + b\nMISERY-Win64-Shipping 0x2 + c\n"));
+    assert!(!lua_callback_stack("UE4SS 0x1 + a\nUE4SS 0x1 + a\nKERNEL32 0x2 + c\n"));
+    assert!(!lua_callback_stack("MISERY-Win64-Shipping 0x2 + c\nUE4SS 0x1 + a\nUE4SS 0x1 + a\n"));
+    let (by_mod, free) = hooks_in_log(&splitlines(FX_LOG_A));
+    assert_eq!(by_mod, vec![("ModA".to_string(), vec!["SGK Damage".to_string()])]);
+    assert_eq!(free, vec!["AddToViewport".to_string(), "BlueprintGeneratedClass".to_string()]);
+}
+
+#[test]
+fn relaunch_after_crash_keeps_the_crashed_runs_log() {
+    let f = fx();
+    let keep = f.root.join("appdata");
+    put(&f.p.mods.join("ModB/Scripts/main.lua"), "RegisterHook('/Script/UMG.UserWidget:AddToViewport', function() end)");
+    let old = crash_dir(&f, "UECC-old", "[2026-12-07 01:00:00]", "H1");
+    put(&f.p.log, FX_LOG_A);
+    track_log(&f.p, &keep);
+    assert!(!old.join("UE4SS_at_crash.log").exists(), "a crash from before this run must not get this run's log");
+    // the game dies, the player starts it again and the new run rewrites the log before the next tick
+    let d = crash_dir(&f, "UECC-new", "[2026-12-07 01:59:53.9]", "H1");
+    put(&f.p.log, FX_LOG_B);
+    track_log(&f.p, &keep);
+    assert_eq!(fs::read_to_string(d.join("UE4SS_at_crash.log")).unwrap(), FX_LOG_A);
+    assert!(!old.join("UE4SS_at_crash.log").exists());
+    // the run after that: still nothing for the old folders, and the copy in place is not replaced
+    track_log(&f.p, &keep);
+    assert_eq!(fs::read_to_string(d.join("UE4SS_at_crash.log")).unwrap(), FX_LOG_A);
+    assert_eq!(fs::read_to_string(keep.join("UE4SS_prev.log")).unwrap(), FX_LOG_A);
+    assert_eq!(fs::read_to_string(keep.join("UE4SS_run.log")).unwrap(), FX_LOG_B);
+
+    let c = crashes(&f.p);
+    assert_eq!(c.len(), 1, "same hash = one group");
+    let c = &c[0];
+    assert_eq!(c["name"], "UECC-new");
+    assert_eq!(c["count"], 2);
+    assert_eq!(c["first"], json!(log_ts("[2026-12-07 01:00:00]").unwrap()));
+    assert_eq!(c["time"], json!(log_ts("[2026-12-07 01:59:53.9]").unwrap()));
+    assert_eq!(c["cause"], cause_callback());
+    assert!(c.get("logStale").is_none());
+    assert_eq!(c["lastMod"], "ModA");
+    assert_eq!(c["stack"].as_array().unwrap().len(), 13);
+    // ModA said "hooked" in the log; AddToViewport is found in ModB's script; nobody owns the class notification
+    assert_eq!(c["hooks"], json!([
+        {"mod": "ModA", "names": ["SGK Damage"], "last": ["[Lua] [ModA] hooked /Game/Kit/BP_SGKMasterCharacter.BP_SGKMasterCharacter_C:SGK Damage", "[Lua] [ModA] hit 1", "[Lua] [ModA] hit 2"]},
+        {"mod": "ModB", "names": ["AddToViewport"], "last": ["[Lua] [ModB] widget shown"]}]));
+    assert_eq!(c["hooksUnknown"], json!(["BlueprintGeneratedClass"]));
+}
+
+#[test]
+fn crash_without_relaunch_gets_the_live_log() {
+    let f = fx();
+    let keep = f.root.join("appdata");
+    put(&f.p.log, FX_LOG_A.lines().next().unwrap());
+    track_log(&f.p, &keep);
+    put(&f.p.log, FX_LOG_A); // lines written after the last tick are still in the live log
+    let d = crash_dir(&f, "UECC-new", "[2026-12-07 01:59:53.9]", "H1");
+    track_log(&f.p, &keep);
+    assert_eq!(fs::read_to_string(d.join("UE4SS_at_crash.log")).unwrap(), FX_LOG_A);
+    assert!(!keep.join("UE4SS_prev.log").exists(), "same run: nothing to rotate");
+}
+
+#[test]
+fn next_runs_log_in_a_crash_folder_is_marked_and_ignored() {
+    let f = fx();
+    // the copy holds the run that started after the crash
+    let d = crash_dir(&f, "UECC-stale", "[2026-12-07 01:59:53.9]", "H2");
+    put(&d.join("UE4SS_at_crash.log"), FX_LOG_B);
+    crash_dir(&f, "UECC-nohash-1", "[2026-12-06 10:00:00]", "");
+    crash_dir(&f, "UECC-nohash-2", "[2026-12-06 09:00:00]", "");
+    let c = crashes(&f.p);
+    assert_eq!(c.len(), 3, "reports without a hash are not merged");
+    assert_eq!(c[0]["name"], "UECC-stale");
+    assert_eq!(c[0]["logStale"], true);
+    assert_eq!(c[0]["count"], 1);
+    assert_eq!(c[0]["cause"], cause_callback());
+    for k in ["lastMod", "tail", "hooks"] {
+        assert!(c[0].get(k).is_none(), "{} comes from the wrong run", k);
+    }
+    // the judge looks at the report time, not at the folder, which the log copy touches later
+    let after = log_ts("[2026-12-07 01:59:58]").unwrap();
+    assert!(!judge_real(&f.ctx, &f.p, after).crash);
+    assert!(judge_real(&f.ctx, &f.p, after - 10.0).crash);
+}
+
+#[test]
+fn relaunch_half_a_second_after_the_crash() {
+    let f = fx();
+    let keep = f.root.join("appdata");
+    put(&f.p.log, FX_LOG_A);
+    track_log(&f.p, &keep);
+    let d = crash_dir(&f, "UECC-new", "[2026-12-07 01:59:59.2]", "H1");
+    put(&f.p.log, FX_LOG_B); // starts 01:59:59.74
+    track_log(&f.p, &keep);
+    assert_eq!(fs::read_to_string(d.join("UE4SS_at_crash.log")).unwrap(), FX_LOG_A);
+    // clean game (no UE4SS): the log on disk is from an earlier run and is not filed
+    let v = crash_dir(&f, "UECC-vanilla", "[2026-12-07 03:00:00]", "H9");
+    put(&f.p.win64.join("dwmapi.dll.off"), "x");
+    track_log(&f.p, &keep);
+    assert!(!v.join("UE4SS_at_crash.log").exists());
+}
+
+// ---------- language ----------
+#[test]
+fn every_russian_string_has_english() {
+    let cyr = regex::Regex::new("[А-Яа-яЁё]").unwrap();
+    let pair = regex::Regex::new(r#""[^"\n]*", "(?:[^"\nА-Яа-яЁё\\]|\\.)*""#).unwrap();
+    let srcs = [include_str!("builds.rs"), include_str!("core.rs"), include_str!("diag.rs"), include_str!("install.rs"),
+                include_str!("main.rs"), include_str!("server.rs"), include_str!("share.rs"), include_str!("lint.rs"), include_str!("util.rs")];
+    for l in srcs.iter().flat_map(|s| s.lines()) {
+        if l.trim_start().starts_with("//") || l.contains("HUNG_RU") {
+            continue;
+        }
+        assert!(!cyr.is_match(&pair.replace_all(l, "")), "no English for: {}", l.trim());
+    }
+    let t = regex::Regex::new(r#"T\("[^"]*", "[^"]*"\)|T\(`[^`]*`, `[^`]*`\)|T\('[^']*', ?'[^']*'\)"#).unwrap();
+    let html = include_str!("../web/index.html");
+    assert!(t.find_iter(html).count() > 100);
+    for l in html.lines() {
+        assert!(!cyr.is_match(&t.replace_all(l, "")), "no English for: {}", l.trim());
+    }
+}
+
+#[test]
+fn language_setting_is_saved_and_reported() {
+    // only "ru"/"auto" here: the language is process-wide and other tests read Russian text
+    let f = fx();
+    let ctx = Arc::new(f.ctx);
+    assert_eq!(crate::server::post(&ctx, "/api/lang", &json!({"lang": "ru"})).0, 200);
+    assert_eq!(ctx.load_cfg()["lang"], "ru");
+    let st = crate::server::state(&ctx, &f.p).unwrap();
+    assert_eq!((st["lang"].as_str(), st["langSet"].as_str()), (Some("ru"), Some("ru")));
+    crate::server::post(&ctx, "/api/lang", &json!({"lang": "klingon"}));
+    assert_eq!(ctx.load_cfg()["lang"], "auto");
+    assert_eq!(crate::i18n::norm("en"), "en");
+}

@@ -1,0 +1,38 @@
+[package]
+name = "misery_launcher"
+version = "0.0.1"
+edition = "2021"
+
+[lib]
+name = "misery_launcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "MiseryLauncher"
+path = "src/main.rs"
+
+[dependencies]
+include_dir = "0.7"
+indexmap = "2"
+regex = "1"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+tao = "0.38"
+tiny_http = "0.12"
+ureq = "2"
+windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_UI_Shell", "Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
+wry = "0.58"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "unwind"
+codegen-units = 1
