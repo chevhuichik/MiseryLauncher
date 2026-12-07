@@ -61,7 +61,9 @@ pub fn state(ctx: &Ctx, p: &Paths) -> R<Value> {
     Ok(json!({"paths": p.json(), "mods": crate::workshop::annotate(ctx, mod_list(p)?), "log": analyze(ctx, p), "crashes": crashes(p), "paks": paks(p).iter().map(Pak::json).collect::<Vec<_>>(),
               "running": ctx.game_running(), "profiles": profs, "bisect": bisect_state(ctx), "auto": auto,
               "runs": runs, "journal": jr, "suspects": suspects(ctx), "builds": builds_json(p), "vanilla": is_vanilla(p),
-              "ue4ss": p.win64.join("dwmapi.dll").is_file(), "fork": diyagi_fork(p), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "lang": crate::i18n::code(), "langSet": crate::i18n::setting()}))
+              "ue4ss": p.win64.join("dwmapi.dll").is_file(), "fork": diyagi_fork(p), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "lang": crate::i18n::code(),
+              "wsUpdated": crate::workshop::UPDATED.lock().map(|u| json!({"n": u.0, "mods": u.1})).unwrap_or(Value::Null),
+              "menuKey": std::fs::read_to_string(p.mods.join("MiseryMenu/key.txt")).map(|s| s.trim().to_string()).unwrap_or_default(), "seen": ctx.load_cfg().get("seen").cloned().unwrap_or(Value::Null), "langSet": crate::i18n::setting()}))
 }
 
 pub fn auto_check(ctx: &Ctx) -> bool {
@@ -283,6 +285,19 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             (ctx.hooks.launch)()?
         }
         "/api/workshop/sync" => return Ok(Some(crate::workshop::sync(ctx, p)?)),
+        "/api/menukey" => {
+            let k = q.s("key")?;
+            if k.is_empty() || k.len() > 12 || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(key_err(&k).into());
+            }
+            let d = p.mods.join("MiseryMenu");
+            if !d.is_dir() { return Err(tr!("Мод MiseryMenu не установлен", "MiseryMenu is not installed").into()) }
+            std::fs::write(d.join("key.txt"), k.to_ascii_uppercase()).map_err(e2s)?;
+        }
+        "/api/seen" => {
+            let v = q.v("list")?.clone();
+            ctx.cfg_edit(|c| { c.insert("seen".into(), v); Ok(()) })?;
+        }
         "/api/build/take" => crate::builds::build_take(p, &q.s("build")?, &q.s("name")?)?,
         "/api/clipboard" => return Ok(Some(json!({"text": crate::notify::clipboard_text()}))),
         "/api/mod/delete" => {

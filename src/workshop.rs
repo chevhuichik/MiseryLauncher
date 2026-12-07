@@ -20,6 +20,28 @@ fn pre_path(f: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+fn acf(p: &Paths) -> Option<PathBuf> {
+    Some(content_dir(p)?.parent()?.parent()?.join(format!("appworkshop_{}.acf", APP_ID)))
+}
+
+/// item ids Steam says are subscribed now. Steam leaves an unsubscribed item's folder on disk for a while
+/// (friend: no subscriptions, yet his own mods showed as Workshop and could not be deleted). None = no acf, trust the folders.
+/// shortcut: line scan of WorkshopItemDetails, not a real VDF parser; enough for Steam's fixed layout.
+fn subscribed(p: &Paths) -> Option<HashSet<String>> {
+    let t = fs::read_to_string(acf(p)?).ok()?;
+    let mut out = HashSet::new();
+    let mut id = String::new();
+    for l in t[t.find("\"WorkshopItemDetails\"")?..].lines() {
+        let parts: Vec<&str> = l.split('"').filter(|s| !s.trim().is_empty()).collect();
+        match parts.as_slice() {
+            [x] if x.chars().all(|c| c.is_ascii_digit()) => id = x.to_string(),
+            ["subscribedby", v] if *v != "0" => { out.insert(id.clone()); }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 fn rel_str(r: &Path) -> String {
     r.to_string_lossy().replace('\\', "/")
 }
@@ -49,9 +71,12 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     let prev: Map<String, Value> = ctx.load_cfg().get("workshop").and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let mut now = Map::new();
     let (mut copied, mut removed, mut new_mods) = (0, 0, vec![]);
+    let mut updated = std::collections::BTreeSet::new();
     let root = content_dir(p);
+    let subs = subscribed(p);
     let items: Vec<PathBuf> = root.as_ref().and_then(|r| fs::read_dir(r).ok())
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|d| d.join("MISERY").is_dir()).collect())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|d| d.join("MISERY").is_dir())
+            .filter(|d| subs.as_ref().map_or(true, |s| s.contains(&d.file_name().unwrap_or_default().to_string_lossy().to_string()))).collect())
         .unwrap_or_default();
     for item in &items {
         let id = item.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -76,6 +101,7 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
                 if dst.is_file() && !old.contains_key(&rel_str(rel)) && !pre.exists() { fs::rename(&dst, &pre).map_err(e2s)?; }
                 copy2(&src, &dst).map_err(e2s)?;
                 copied += 1;
+                if old.contains_key(&rel_str(rel)) { updated.insert(mod_of(&rel_str(rel))); } // the author's update, not a first install
             }
             files.insert(rel_str(rel), Value::String(st));
         }
@@ -120,7 +146,22 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
         write_modstxt(p, &order, &state)?;
     }
     ctx.cfg_edit(|c| { c.insert("workshop".into(), Value::Object(now)); Ok(()) })?;
-    Ok(json!({"items": items.len(), "copied": copied, "removed": removed}))
+    if !updated.is_empty() {
+        if let Ok(mut u) = UPDATED.lock() { u.0 += 1; u.1 = updated.iter().cloned().collect(); }
+    }
+    Ok(json!({"items": items.len(), "copied": copied, "removed": removed, "updated": updated}))
+}
+
+/// mods the last sync updated from the Workshop: (counter, names); the UI says so when the counter moves
+pub static UPDATED: std::sync::Mutex<(u64, Vec<String>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// "MISERY/Binaries/Win64/ue4ss/Mods/Snow/x.lua" -> "Snow"; a pak file -> its name without extensions
+fn mod_of(rel: &str) -> String {
+    if let Some(r) = rel.strip_prefix("MISERY/Binaries/Win64/ue4ss/Mods/") {
+        return r.split('/').next().unwrap_or(r).to_string();
+    }
+    let f = rel.rsplit('/').next().unwrap_or(rel);
+    f.split('.').next().unwrap_or(f).to_string()
 }
 
 /// what the Workshop folder holds now (item ids, file names, sizes, mtimes): changes when Steam adds, updates or removes an item
@@ -128,6 +169,7 @@ fn signature(p: &Paths) -> String {
     let Some(root) = content_dir(p) else { return String::new() };
     let mut v: Vec<String> = walk_files(&root).iter().map(|f| format!("{}={}", rel_str(f.strip_prefix(&root).unwrap_or(f)), stamp(f))).collect();
     v.sort();
+    if let Some(a) = acf(p) { v.push(stamp(&a)); } // an unsubscribe may change only the acf
     v.join("|")
 }
 

@@ -764,6 +764,43 @@ fn lua_values_cannot_inject_code() {
 }
 
 #[test]
+fn workshop_ignores_leftover_unsubscribed_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let game = t.path().join("steamapps/common/MISERY");
+    let p = Paths::new(&game, &t.path().join("local"));
+    let ws = t.path().join("steamapps/workshop/content/2119830");
+    let m = "MISERY/Binaries/Win64/ue4ss/Mods/";
+    put(&p.modstxt, "Mine : 1\n");
+    put(&p.mods.join("Mine/Scripts/main.lua"), "hand");
+    put(&ws.join("5").join(m).join("Mine/Scripts/main.lua"), "ws");   // Steam left it after unsubscribe
+    put(&ws.join("6").join(m).join("Sub/Scripts/main.lua"), "sub");
+    put(&t.path().join("steamapps/workshop/appworkshop_2119830.acf"),
+        "\"AppWorkshop\"\n{\n\t\"WorkshopItemDetails\"\n\t{\n\t\t\"5\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"0\"\n\t\t}\n\t\t\"6\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"42\"\n\t\t}\n\t}\n}\n");
+    let cfg = t.path().join("s.json");
+    put(&cfg, "{}");
+    let hooks = Hooks {
+        rename: Box::new(|a, b| fs::rename(a, b)),
+        launch: Box::new(|| Ok(())),
+        proc: Box::new(|| Proc::None),
+        running: Box::new(|| false),
+        kill: Box::new(|| {}),
+        judge: Box::new(|_, _, _| Judge { crash: false, errors: vec![] }),
+    };
+    let ctx = Ctx::new(cfg, t.path().join("local"), hooks);
+    crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(fs::read_to_string(p.mods.join("Mine/Scripts/main.lua")).unwrap(), "hand");
+    assert!(p.mods.join("Sub/Scripts/main.lua").is_file());
+    let a = crate::workshop::annotate(&ctx, vec![json!({"name": "Mine", "kind": "lua"}), json!({"name": "Sub", "kind": "lua"})]);
+    assert_eq!(a[0]["src"], "manual");
+    assert_eq!(a[1]["src"], "workshop");
+    crate::workshop::delete_mod(&ctx, &p, "lua", "", "Mine").unwrap();
+    put(&ws.join("6").join(m).join("Sub/Scripts/main.lua"), "sub v2");     // the author updates the item
+    let r = crate::workshop::sync(&ctx, &p).unwrap();
+    assert_eq!(r["updated"], json!(["Sub"]));
+    assert_eq!(crate::workshop::sync(&ctx, &p).unwrap()["updated"], json!([]));
+}
+
+#[test]
 fn workshop_sync_copies_and_cleans() {
     let t = tempfile::tempdir().unwrap();
     let game = t.path().join("steamapps/common/MISERY");

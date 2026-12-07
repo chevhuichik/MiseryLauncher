@@ -942,6 +942,7 @@ pub fn read_config(p: &Paths, name: &str) -> R<Value> {
     let (mut title, mut cat, mut hint) = (name.to_string(), String::new(), String::new());
     let mut meta: Option<Map<String, Value>> = None;
     let mut fields: Vec<Value> = vec![];
+    let mut help = std::collections::HashMap::new();
     let text = read_text(&f).map_err(e2s)?;
     if ext == ".json" {
         if let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&text) {
@@ -977,6 +978,8 @@ pub fn read_config(p: &Paths, name: &str) -> R<Value> {
                 cat = t[1..t.len() - 1].to_string();
             } else if let Some(r) = t.strip_prefix("; @title ") {
                 title = r.to_string();
+            } else if let Some((k, h)) = t.strip_prefix("; @help ").and_then(|r| r.split_once(' ')) {
+                help.insert(k.to_string(), h.trim().to_string());
             } else if let Some(r) = t.strip_prefix("; @category ") {
                 cat = r.split_once(' ').map(|x| x.1).unwrap_or(r).to_string();
             } else if let Some(r) = t.strip_prefix("; @bool ") {
@@ -1012,6 +1015,9 @@ pub fn read_config(p: &Paths, name: &str) -> R<Value> {
             }
             hint.clear();
         }
+    }
+    for fd in fields.iter_mut() {
+        if let Some(h) = fd["key"].as_str().and_then(|k| help.get(k)) { fd["help"] = json!(h); }
     }
     Ok(json!({"title": title, "fields": fields, "file": rel(&f, &p.mods)}))
 }
