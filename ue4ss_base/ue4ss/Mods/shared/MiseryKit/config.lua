@@ -1,4 +1,4 @@
--- Settings: one config.ini per mod, read by the mod, the in-game МОДЫ menu and the launcher.
+-- Settings: one config.ini per mod, read by the mod, the in-game mods menu and the launcher.
 --
 -- File format (plain INI, safe to edit by hand):
 --   ; @title Snow                       name shown in the menu
@@ -276,7 +276,7 @@ return function(Kit)
         for _, s in ipairs(self.settings) do
             if s.help then L[#L + 1] = "; @help " .. s.key .. " " .. OneLine(s.help) end
         end
-        L[#L + 1] = "; Settings of " .. OneLine(self.title) .. ". Change them in game (МОДЫ menu) or in the launcher."
+        L[#L + 1] = "; Settings of " .. OneLine(self.title) .. ". Change them in game (mods menu, F9) or in the launcher."
         local function Value(s)
             local v = values[s.key]
             if v == nil then return C.Format(self.config[s.key]) end
