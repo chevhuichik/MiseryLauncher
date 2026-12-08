@@ -70,7 +70,8 @@ impl Tx<'_> {
     fn put_pak(&mut self, src: &Path, dir: &Path) -> R<()> {
         let (s, key) = (stem(src), pak_key(&stem(src)));
         for f in fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default() {
-            if f.is_file() && PAK.contains(&ext(&f).as_str()) && stem(&f) != s && pak_key(&stem(&f)) == key {
+            // (not a pak this same install just added: Foo_0_1_P and Foo_0_2_P of one archive have the same key)
+            if f.is_file() && PAK.contains(&ext(&f).as_str()) && stem(&f) != s && pak_key(&stem(&f)) == key && !self.added.contains(&self.rel(&f)) {
                 self.move_away(&f)?;
             }
         }
@@ -91,6 +92,8 @@ pub fn install(p: &Paths, name: &str, data: &[u8], keep: bool) -> R<(Vec<String>
         fs::create_dir_all(&tx.root).map_err(e2s)?;
         fs::write(tx.root.join("manifest.json"), json!({"file": name, "added": tx.added, "backed": tx.backed}).to_string()).map_err(e2s)?;
     }
+    // a failed install must not stay half applied
+    if res.is_err() && root_has_manifest(p, &st) { let _ = undo(p, &st); }
     prune(p);
     res.map(|d| (d, st))
 }
@@ -106,7 +109,9 @@ fn run(tx: &mut Tx, name: &str, data: &[u8], tmp: &Path, keep: bool) -> R<Vec<St
     let x = tmp.join("x");
     fs::create_dir_all(&x).map_err(e2s)?;
     let tar = std::env::var("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("tar.exe")).unwrap_or_else(|_| "tar".into());
-    let ok = std::process::Command::new(tar).arg("-xf").arg(&file).arg("-C").arg(&x).creation_flags(0x0800_0000).status().map(|s| s.success()).unwrap_or(false);
+    // tar takes ANSI arguments: relative ASCII names, so a non-ANSI file or user name does not break it
+    fs::rename(&file, tmp.join("in.zip")).map_err(e2s)?;
+    let ok = std::process::Command::new(tar).current_dir(tmp).args(["-xf", "in.zip", "-C", "x"]).creation_flags(0x0800_0000).status().map(|s| s.success()).unwrap_or(false);
     if !ok {
         return Err(tr!("не удалось распаковать {} (нужен zip, 7z, pak)", "could not unpack {} (zip, 7z or pak expected)", name));
     }
@@ -155,8 +160,11 @@ fn run(tx: &mut Tx, name: &str, data: &[u8], tmp: &Path, keep: bool) -> R<Vec<St
     // Mods/shared libs: file by file, the folder also holds other mods' libs
     for f in files.iter().filter(|f| !mods.iter().any(|d| f.starts_with(d))) {
         let s = f.strip_prefix(&x).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-        if let Some(i) = s.to_lowercase().find("mods/shared/") {
-            let rel = &s[i + "mods/shared/".len()..];
+        let ls = s.to_lowercase();
+        // a hand-made zip: `ModA/` next to a top-level `shared/`
+        let at = ls.find("mods/shared/").map(|i| i + "mods/shared/".len()).or_else(|| (!mods.is_empty() && ls.starts_with("shared/")).then(|| "shared/".len()));
+        if let Some(i) = at {
+            let rel = &s[i..];
             if rel.is_empty() { continue; }
             tx.put(f, &p.mods.join("shared").join(rel))?;
             done.push(tr!("библиотека {}", "library {}", rel));
@@ -218,7 +226,7 @@ pub fn pack(p: &Paths, mods: &[Value], dest: &str) -> R<String> {
 /// put back what an install replaced and move away what it added (to a new _replaced entry, nothing is deleted)
 pub fn undo(p: &Paths, st: &str) -> R<()> {
     if st.is_empty() || st.contains(['/', '\\', '.']) {
-        return Err("bad name".into());
+        return Err(tr!("недопустимое имя установки", "invalid install name").into());
     }
     let root = broot(p).join("_replaced").join(st);
     let text = fs::read_to_string(root.join("manifest.json")).map_err(|_| tr!("эту установку уже откатили или её копия удалена", "this install was already undone or its backup is gone").to_string())?;
@@ -239,6 +247,8 @@ pub fn undo(p: &Paths, st: &str) -> R<()> {
     }
     fs::remove_file(root.join("manifest.json")).map_err(e2s) // undone: can't be undone twice
 }
+
+fn root_has_manifest(p: &Paths, st: &str) -> bool { broot(p).join("_replaced").join(st).join("manifest.json").is_file() }
 
 fn prune(p: &Paths) {
     let d = broot(p).join("_replaced");
