@@ -108,7 +108,14 @@ function Kit.Mod(name, opts)
     local f = io.open(self.Dir .. "/step.txt", "w")
     if f then f:setvbuf("no") end                            -- unbuffered: each mark is one small write
     self.stepFile = f
-    LoopInGameThreadWithDelay(opts.tickMs or 50, function() self:Tick(); return false end)
+    LoopInGameThreadWithDelay(opts.tickMs or 50, function()
+        local ok, err = pcall(self.Tick, self)
+        if not ok then
+            self.tickErrors = (self.tickErrors or 0) + 1
+            if self.tickErrors <= 3 then self.Log("tick error: " .. tostring(err)) end
+        end
+        return false
+    end)
     return self
 end
 
@@ -177,6 +184,11 @@ Step.__index = Step
 function Step:Off() self.paused = true end
 function Step:On() self.paused = false; self.off = false; self.errors = 0; self.slow = 0 end
 function Mod:Every(seconds, name, fn)
+    if type(name) == "function" and fn == nil then name, fn = "step " .. (#self.steps + 1), name end
+    if type(seconds) ~= "number" or type(fn) ~= "function" then
+        error("Every/After(seconds, name, fn): got " .. type(seconds) .. ", " .. type(name) .. ", " .. type(fn), 3)
+    end
+    name = tostring(name)
     local s = setmetatable({ name = name, every = seconds, fn = fn, at = 0, errors = 0, slow = 0, off = false }, Step)
     self.steps[#self.steps + 1] = s
     return s
@@ -246,7 +258,7 @@ local function Drain(self, t0)
     local q = self.queue
     if #q == 0 then return end
     self.queue = {}
-    local budget = Kit.LIMITS.budgetMs / 1000
+    local budget = Kit.LIMITS.budgetMs / 2000                -- half the tick: steps keep the other half
     for i, c in ipairs(q) do
         if os.clock() - t0 > budget then                     -- out of time: the rest waits, in order
             for j = #q, i, -1 do table.insert(self.queue, 1, q[j]) end

@@ -75,13 +75,15 @@ return function(Kit)
         return raw
     end
 
-    local function ReadText(path)
+    local function Raw(path)
         local f = io.open(path, "r")
         if not f then return nil end
         local t = f:read("a")
         f:close()
         return t
     end
+    -- a crash between WriteText's two renames leaves only the .bak copy: read that one then
+    local function ReadText(path) return Raw(path) or Raw(path .. ".bak") end
     C.ReadText = ReadText
 
     -- write through a temp file and a rename, so a crash mid-write never leaves half a config
@@ -91,7 +93,11 @@ return function(Kit)
         if not f then return false end
         f:write(text)
         f:close()
-        if ReadText(path) == nil then return os.rename(tmp, path) ~= nil end
+        if Raw(path) == nil then
+            if not os.rename(tmp, path) then return false end
+            os.remove(path .. ".bak")
+            return true
+        end
         local bak = path .. ".bak"
         os.remove(bak)
         if not os.rename(path, bak) then os.remove(tmp); return false end
@@ -382,6 +388,7 @@ return function(Kit)
         for _, s in ipairs(self.settings) do all[#all + 1] = s end
         for _, s in ipairs(self.extra) do all[#all + 1] = s end
         for _, s in ipairs(all) do
+            if values[s.key] == nil and not first then goto next end   -- missing from a half-written file: keep
             local old = self.config[s.key]
             local new = C.Convert(s.type, values[s.key], self.defaults[s.key])
             if s.type == "number" and type(new) == "number" then
@@ -392,6 +399,7 @@ return function(Kit)
                 self.config[s.key] = new
                 if not first and self.onChange then pcall(self.onChange, s.key, new, old) end
             end
+            ::next::
         end
     end
 
