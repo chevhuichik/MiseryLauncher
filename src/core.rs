@@ -899,12 +899,18 @@ pub fn set_vanilla(ctx: &Ctx, p: &Paths, on: bool) -> R<()> {
         // without a dwmapi.dll is_vanilla() never turns true, so the recorded paks mark the state too
         let van = is_vanilla(p) || c.contains_key("vanilla_paks");
         if on && !van {
-            if dll.is_file() {
+            let moved = dll.is_file();
+            if moved {
                 fs::rename(&dll, &off).map_err(e2s)?; // UE4SS is not loaded at all -> no Lua mods
             }
             let live: Vec<Pak> = paks(p).into_iter().filter(|x| x.on).collect();
-            for x in &live {
-                toggle_pak(p, &x.dir, &x.name, false)?;
+            for (i, x) in live.iter().enumerate() {
+                if let Err(e) = toggle_pak(p, &x.dir, &x.name, false) {
+                    // half way: put back what was renamed, or "vanilla_paks" would never list those paks
+                    for y in &live[..i] { let _ = toggle_pak(p, &y.dir, &y.name, true); }
+                    if moved { let _ = fs::rename(&off, &dll); }
+                    return Err(e);
+                }
             }
             c.insert("vanilla_paks".into(), Value::Array(live.iter().map(|x| json!([x.dir, x.name])).collect()));
         } else if !on && van {

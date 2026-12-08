@@ -153,6 +153,7 @@ pub fn bisect_start(ctx: &Ctx, p: &Paths) -> R<()> {
         let on = |m: &Value| m["on"] == true;
         let mut sus: Vec<String> = ml.iter().filter(|m| m["kind"] == "lua" && on(m) && m["system"] == false && m["script"] == true).map(|m| m["name"].as_str().unwrap_or("").to_string()).collect();
         sus.extend(ml.iter().filter(|m| m["kind"] == "pak" && on(m)).map(|m| format!("pak:{}|{}", m["dir"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""))));
+        if sus.is_empty() { return Err(tr!("Нечего проверять: нет включённых модов со скриптами и паков", "Nothing to check: no enabled script mods or paks").into()); }
         let mut b = Bisect { saved: state, suspects: sus.clone(), all: sus, step: 1, testing: vec![], done: None, confirm: None, none: false };
         bisect_apply(p, &mut b)?;
         c.insert("bisect".into(), b.to_value());
