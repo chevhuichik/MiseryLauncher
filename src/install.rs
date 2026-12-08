@@ -124,6 +124,11 @@ fn run(tx: &mut Tx, name: &str, data: &[u8], tmp: &Path, keep: bool) -> R<Vec<St
         let n = if d == &x { stem(Path::new(name)) } else { d.file_name().unwrap().to_string_lossy().into_owned() };
         let old: Map<String, Value> = if !keep { Map::new() } else { read_config(p, &n).ok().map(|c| c["fields"].as_array().into_iter().flatten()
             .filter_map(|f| Some((f["key"].as_str()?.to_string(), f["value"].clone()))).collect()).unwrap_or_default() };
+        // stock UE4SS mods (bundled with UE4SS in a zip) keep the player's folder and state; LiveLua is never added (a zip with one mod is that mod's own update)
+        if SYSTEM.contains(&n.as_str()) && (n == "LiveLua" || (mods.len() > 1 && p.mods.join(&n).exists())) {
+            done.push(tr!("пропущен системный мод {}", "skipped system mod {}", n));
+            continue;
+        }
         tx.put(d, &p.mods.join(&n))?;
         // an archive shipping only config.default.ini: make config.ini from it, else the old values landed in the default
         let md = p.mods.join(&n);
@@ -132,8 +137,18 @@ fn run(tx: &mut Tx, name: &str, data: &[u8], tmp: &Path, keep: bool) -> R<Vec<St
         }
         // only keys the new version still has are written; the new file's own extra keys keep their defaults
         let kept = !old.is_empty() && find_cfg(p, &n).is_some() && write_config(p, &n, &old).is_ok();
+        // files of the old folder that the new archive lacks (run-time config, key.txt, data) come back
+        let old_dir = tx.root.join(tx.rel(&md));
+        for f in walk_files(&old_dir) {
+            let dst = md.join(f.strip_prefix(&old_dir).unwrap_or(&f));
+            // only settings and data come back: old code (dll, lua, pak) or enabled.txt would run next to the new version
+            let code = matches!(ext_of(&f).as_str(), ".dll" | ".lua" | ".pak" | ".utoc" | ".ucas" | ".exe" | ".pdb")
+                || f.file_name().map_or(false, |n| n.eq_ignore_ascii_case("enabled.txt"))
+                || (!keep && f.file_name().map_or(false, |n| n.eq_ignore_ascii_case("config.ini"))); // "From the archive": old settings stay out
+            if !code && !dst.exists() { let _ = fs::create_dir_all(dst.parent().unwrap()).and_then(|_| copy2(&f, &dst)); }
+        }
         if !order.contains(&n) { order.push(n.clone()); }
-        state.insert(n.clone(), true);
+        state.entry(n.clone()).or_insert(true); // an update keeps a mod the player switched off
         done.push(tr!("мод {}{}", "mod {}{}", n, if kept { tr!(" (настройки сохранены)", " (settings kept)") } else { "" }));
     }
     if !mods.is_empty() { write_modstxt(p, &order, &state)?; }
@@ -153,6 +168,51 @@ fn run(tx: &mut Tx, name: &str, data: &[u8], tmp: &Path, keep: bool) -> R<Vec<St
         done.push(tr!("пак {}", "pak {}", f.file_name().unwrap().to_string_lossy()));
     }
     if done.is_empty() { Err(tr!("в {} нет ни UE4SS-мода, ни pak-файла", "{} has neither a UE4SS mod nor a pak file", name)) } else { Ok(done) }
+}
+
+/// pack mods into a zip that install() takes back: Mods/<name>, Mods/shared, Paks/~mods, Paks/LogicMods.
+/// mods = [{kind, dir, name}]; returns the zip path
+pub fn pack(p: &Paths, mods: &[Value], dest: &str) -> R<String> {
+    let st = std::env::temp_dir().join(format!("misery_pack_{}_{}", std::process::id(), stamp()));
+    let _ = fs::remove_dir_all(&st);
+    let r = (|| -> R<String> {
+        let mut lua = false;
+        for m in mods {
+            let (kind, dir, name) = (m["kind"].as_str().unwrap_or(""), m["dir"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""));
+            if name.is_empty() || Path::new(name).file_name().map(|f| f.to_string_lossy() != name).unwrap_or(true) || name == "shared" {
+                return Err(tr!("Недопустимое имя мода: {}", "Invalid mod name: {}", name));
+            }
+            if kind == "pak" {
+                if ![".", "~mods", "LogicMods"].contains(&dir) { return Err(tr!("Недопустимая папка пака: {}", "Invalid pak folder: {}", dir)); }
+                let to = st.join("Paks").join(if dir == "LogicMods" { "LogicMods" } else { "~mods" });
+                let mut any = false;
+                for e in PAK {
+                    for f in [format!("{}.{}", name, e), format!("{}.{}.off", name, e)] {
+                        let src = p.paks.join(dir).join(&f);
+                        if src.is_file() {
+                            fs::create_dir_all(&to).map_err(e2s)?;
+                            copy2(&src, &to.join(format!("{}.{}", name, e))).map_err(e2s)?;
+                            any = true;
+                        }
+                    }
+                }
+                if !any { return Err(tr!("Пак не найден: {}", "Pak not found: {}", name)); }
+            } else {
+                let src = p.mods.join(name);
+                if !src.is_dir() { return Err(tr!("Мод не найден: {}", "Mod not found: {}", name)); }
+                copytree(&src, &st.join("Mods").join(name)).map_err(e2s)?;
+                let _ = fs::remove_file(st.join("Mods").join(name).join("enabled.txt")); // the friend's launcher decides that
+                lua = true;
+            }
+        }
+        if lua && p.mods.join("shared").is_dir() { copytree(&p.mods.join("shared"), &st.join("Mods").join("shared")).map_err(e2s)?; }
+        let items: Vec<String> = ["Mods", "Paks"].iter().filter(|d| st.join(d).is_dir()).map(|d| d.to_string()).collect();
+        let z = crate::worlds::zip_path(dest);
+        crate::worlds::make_zip(&z, &st, &items)?;
+        Ok(path_str(&z))
+    })();
+    let _ = fs::remove_dir_all(&st);
+    r
 }
 
 /// put back what an install replaced and move away what it added (to a new _replaced entry, nothing is deleted)

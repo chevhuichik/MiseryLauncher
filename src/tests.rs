@@ -426,7 +426,7 @@ fn install_zip_and_pak() {
     let (done, st) = crate::install::install(&f.p, "m.zip", &fs::read(&zip).unwrap(), true).unwrap();
     assert_eq!(done.len(), 3, "{:?}", done);
     assert_eq!(fs::read_to_string(f.p.mods.join("ModA/Scripts/main.lua")).unwrap(), "-- updated");
-    assert!(!f.p.mods.join("ModA/config.ini").exists()); // old folder moved to backup, not merged
+    assert!(f.p.mods.join("ModA/config.ini").exists()); // old folder moved to backup, files the archive lacks come back
     assert!(walk_files(&broot(&f.p).join("_replaced")).iter().any(|x| x.ends_with("config.ini")));
     assert!(f.p.paks.join("~mods/extra_P.pak").is_file());
     assert_eq!(read_modstxt(&f.p).unwrap().1.get("NewMod"), Some(&true));
@@ -720,18 +720,12 @@ fn every_russian_string_has_english() {
     let cyr = regex::Regex::new("[А-Яа-яЁё]").unwrap();
     let pair = regex::Regex::new(r#""[^"\n]*", "(?:[^"\nА-Яа-яЁё\\]|\\.)*""#).unwrap();
     let srcs = [include_str!("builds.rs"), include_str!("core.rs"), include_str!("diag.rs"), include_str!("install.rs"),
-                include_str!("main.rs"), include_str!("server.rs"), include_str!("share.rs"), include_str!("lint.rs"), include_str!("util.rs")];
+                include_str!("main.rs"), include_str!("gui.rs"), include_str!("server.rs"), include_str!("share.rs"), include_str!("lint.rs"), include_str!("util.rs")];
     for l in srcs.iter().flat_map(|s| s.lines()) {
         if l.trim_start().starts_with("//") || l.contains("HUNG_RU") {
             continue;
         }
         assert!(!cyr.is_match(&pair.replace_all(l, "")), "no English for: {}", l.trim());
-    }
-    let t = regex::Regex::new(r#"T\("[^"]*", "[^"]*"\)|T\(`[^`]*`, `[^`]*`\)|T\('[^']*', ?'[^']*'\)"#).unwrap();
-    let html = include_str!("../web/index.html");
-    assert!(t.find_iter(html).count() > 100);
-    for l in html.lines() {
-        assert!(!cyr.is_match(&t.replace_all(l, "")), "no English for: {}", l.trim());
     }
 }
 
@@ -749,14 +743,6 @@ fn language_setting_is_saved_and_reported() {
     assert_eq!(crate::i18n::norm("en"), "en");
 }
 
-#[test]
-fn local_host_only() {
-    use crate::server::{local_host, local_origin};
-    assert!(local_host(Some("127.0.0.1:5123")) && local_host(Some("localhost:5123")));
-    assert!(!local_host(Some("evil.example:5123")) && !local_host(None));
-    assert!(local_origin("http://127.0.0.1:5123"));
-    assert!(!local_origin("http://evil.example:5123") && !local_origin("https://127.0.0.1.evil.example"));
-}
 
 #[test]
 fn lua_values_cannot_inject_code() {
@@ -2009,4 +1995,205 @@ fn repro_build_delete_is_not_recoverable() {
     for (t, what) in &w.seen {
         assert!(now.contains(t), "LOST {} ({}) after build_delete", t, what);
     }
+}
+
+// ---------- worlds, backups, packing ----------
+mod worlds_t {
+    use super::*;
+    use crate::worlds::*;
+    const META_FX: &[u8] = include_bytes!("fixtures/meta.sav");
+
+    fn with_meta(f: &Fx, slots: &[&str]) -> std::path::PathBuf {
+        let sv = saves_dir(&f.p);
+        let mut m = Meta::parse(META_FX).unwrap();
+        m.items.retain(|i| slots.contains(&i.0.as_str()));
+        fs::write(sv.join(META), m.build()).unwrap();
+        for s in slots { fs::write(sv.join(format!("{}.sav", s)), format!("data {}", s)).unwrap(); }
+        sv
+    }
+
+    #[test]
+    fn meta_parse_rebuild_and_garbage() {
+        let m = Meta::parse(META_FX).unwrap();
+        let names: Vec<&str> = m.items.iter().map(|i| i.0.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Alpha_Auto", "Мир", "Мир_Auto", "Beta"]);
+        assert_eq!(m.build(), META_FX);
+        // any cut or flipped byte: an error, never a panic
+        for n in (0..META_FX.len()).step_by(7) { assert!(Meta::parse(&META_FX[..n]).is_err()); }
+        for i in (0..META_FX.len()).step_by(13) {
+            let mut d = META_FX.to_vec();
+            d[i] ^= 0xff;
+            let _ = Meta::parse(&d);
+        }
+    }
+
+    #[test]
+    fn export_import_roundtrip() {
+        let a = fx();
+        let sv = with_meta(&a, &["Alpha", "Alpha_Auto", "Мир", "Мир_Auto"]);
+        let z = a.root.join("out").join("мир");
+        fs::create_dir_all(z.parent().unwrap()).unwrap();
+        let file = export(&a.p, "Мир", &path_str(&z)).unwrap();
+        assert!(file.ends_with(".zip"));
+        let w = worlds(&a.p);
+        assert!(w.iter().any(|x| x["name"] == "Мир" && x["listed"] == true && x["auto"] == true));
+
+        let b = fx();
+        let sv2 = with_meta(&b, &["Beta"]);
+        let r = import(&b.p, &file, false).unwrap();
+        assert_eq!(r["world"], "Мир");
+        let m = Meta::parse(&fs::read(sv2.join(META)).unwrap()).unwrap();
+        assert_eq!(m.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["Beta", "Мир", "Мир_Auto"]);
+        assert_eq!(fs::read_to_string(sv2.join("Мир.sav")).unwrap(), "data Мир");
+        assert!(!backups(&b.p).is_empty(), "a backup comes first");
+        // a second import asks; replacing keeps one entry per slot
+        assert_eq!(import(&b.p, &file, false).unwrap()["exists"], "Мир");
+        import(&b.p, &file, true).unwrap();
+        let m = Meta::parse(&fs::read(sv2.join(META)).unwrap()).unwrap();
+        assert_eq!(m.items.len(), 3);
+        let _ = sv;
+        // an archive with only the main save replaces the world and drops the stale autosave
+        let c = fx();
+        with_meta(&c, &["Мир"]);
+        let only = export(&c.p, "Мир", &path_str(&c.root.join("only"))).unwrap();
+        import(&b.p, &only, true).unwrap();
+        assert!(!sv2.join("Мир_Auto.sav").exists());
+        let m = Meta::parse(&fs::read(sv2.join(META)).unwrap()).unwrap();
+        assert_eq!(m.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["Beta", "Мир"]);
+    }
+
+    #[test]
+    fn import_rejects_bad_zips() {
+        let a = fx();
+        let sv = with_meta(&a, &["Beta"]);
+        let before = fs::read(sv.join(META)).unwrap();
+        let bad = |files: &[(&str, &[u8])]| {
+            let d = a.root.join(format!("z{}", files.len() + files[0].0.len()));
+            fs::create_dir_all(&d).unwrap();
+            for (n, b) in files { fs::write(d.join(n), b).unwrap(); }
+            let z = a.root.join(format!("{}.zip", files[0].0.replace('.', "_")));
+            make_zip(&z, &d, &files.iter().map(|f| f.0.to_string()).collect::<Vec<_>>()).unwrap();
+            import(&a.p, &path_str(&z), true)
+        };
+        let m = Meta::parse(META_FX).unwrap();
+        let blob = |slot: &str| { let r = &m.items.iter().find(|i| i.0 == slot).unwrap().1; let mut v = (r.len() as u32).to_le_bytes().to_vec(); v.extend(r); v };
+        assert!(bad(&[("SaveGameMetaData.sav", b"x"), ("world_meta.bin", &blob("Alpha"))]).is_err());
+        assert!(bad(&[("Alpha.sav", b"x")]).is_err(), "no metadata");
+        assert!(bad(&[("Alpha.sav", b"x"), ("world_meta.bin", &blob("Beta"))]).is_err(), "entry for another world");
+        let mut two = blob("Alpha"); two.extend(blob("Beta"));
+        assert!(bad(&[("Alpha.sav", b"x"), ("world_meta.bin", &two)]).is_err(), "two worlds");
+        assert!(bad(&[("Alpha.sav", b"x"), ("world_meta.bin", b"\xff\xff\xff\x7f")]).is_err());
+        assert_eq!(fs::read(sv.join(META)).unwrap(), before);
+        assert!(!sv.join("Alpha.sav").exists());
+        assert!(check_world("..").is_err() && check_world("a/b").is_err() && check_world("settingssave").is_err() && check_world("Мир 2").is_ok());
+    }
+
+    #[test]
+    fn restore_oldest_of_twenty() {
+        let a = fx();
+        let root = crate::builds::broot(&a.p).join("_saves");
+        for i in 0..20 { put(&root.join(format!("2026-01-{:02}_00-00-00", i + 1)).join("w.sav"), &format!("v{}", i)); }
+        // a restore that died between its renames: SaveGames gone, the only copy in restore_old
+        let sv = saves_dir(&a.p);
+        fs::rename(&sv, sv.with_file_name("SaveGames.restore_old")).unwrap();
+        restore(&a.p, "2026-01-01_00-00-00").unwrap();
+        assert_eq!(fs::read_to_string(sv.join("w.sav")).unwrap(), "v0");
+        assert!(!sv.join("slot1.sav").exists(), "restore is whole");
+        assert!(backups(&a.p).iter().any(|b| b["files"] == 1 && b["worlds"] == 1 && fs::read_to_string(root.join(b["name"].as_str().unwrap()).join("slot1.sav")).is_ok()), "fresh backup of the old state");
+        assert!(restore(&a.p, "../x").is_err() && restore(&a.p, "nope").is_err());
+        backup_delete(&a.p, "2026-01-02_00-00-00").unwrap();
+        assert!(!root.join("2026-01-02_00-00-00").exists());
+    }
+
+    #[test]
+    fn pack_then_install() {
+        let a = fx();
+        let mods = vec![json!({"kind": "lua", "name": "ModA"}), json!({"kind": "pak", "dir": ".", "name": "Alpha_P"}), json!({"kind": "pak", "dir": "LogicMods", "name": "Gamma_P"}), json!({"kind": "pak", "dir": "~mods", "name": "Off_P"})];
+        let z = crate::install::pack(&a.p, &mods, &path_str(&a.root.join("pack"))).unwrap();
+        assert!(crate::install::pack(&a.p, &[json!({"kind": "lua", "name": "../x"})], &path_str(&a.root.join("p2"))).is_err());
+        let b = fx();
+        fs::remove_dir_all(b.p.mods.join("ModA")).unwrap();
+        fs::remove_dir_all(b.p.mods.join("shared")).unwrap();
+        for f in ["Alpha_P.pak", "Alpha_P.ucas", "Alpha_P.utoc"] { fs::remove_file(b.p.paks.join(f)).unwrap(); }
+        fs::remove_dir_all(b.p.paks.join("LogicMods")).unwrap();
+        fs::remove_dir_all(b.p.paks.join("~mods")).unwrap();
+        crate::install::install(&b.p, "pack.zip", &fs::read(&z).unwrap(), true).unwrap();
+        assert_eq!(fs::read_to_string(b.p.mods.join("ModA/data.bin")).unwrap(), "ModA");
+        assert_eq!(fs::read_to_string(b.p.mods.join("ModA/config.ini")).unwrap(), "[x]\nk=1\n");
+        assert_eq!(fs::read_to_string(b.p.mods.join("shared/lib.lua")).unwrap(), "-- lib");
+        for f in ["Alpha_P.pak", "Alpha_P.ucas", "Alpha_P.utoc", "Off_P.pak"] { assert!(b.p.paks.join("~mods").join(f).is_file(), "{}", f); }
+        assert!(b.p.paks.join("LogicMods/Gamma_P.pak").is_file());
+    }
+
+    #[test]
+    fn conflicts_found() {
+        let a = fx();
+        put(&a.p.paks.join("~mods/Alpha_P_v2.pak"), "new");
+        put(&a.p.mods.join("ModB/Scripts/main.lua"), "RegisterHook(\"/Script/Engine.PlayerController:ClientRestart\", f)");
+        put(&a.p.mods.join("ModC/Scripts/x.lua"), "RegisterHook('/Script/Engine.PlayerController:ClientRestart', g)");
+        let c = crate::lint::conflicts(&a.p);
+        assert!(c.iter().any(|x| x["kind"] == "pak" && x["mods"].as_array().unwrap().len() == 2));
+        assert!(c.iter().any(|x| x["kind"] == "hook" && x["mods"] == json!(["ModB", "ModC"])));
+    }
+
+}
+
+#[test]
+fn done_search_stop_keeps_the_mod_the_player_switched_off() {
+    let w = rw();
+    bisect_start(&w.ctx, &w.p).unwrap();
+    loop {
+        let b = Bisect::from_value(&bisect_state(&w.ctx));
+        if b.done.is_some() { break; }
+        let works = !read_modstxt(&w.p).unwrap().1["ModB"];
+        bisect_answer(&w.ctx, &w.p, works).unwrap();
+    }
+    crate::server::post(&w.ctx, "/api/toggle", &json!({"name": "ModB", "on": false}));
+    bisect_stop(&w.ctx, &w.p).unwrap();
+    assert_eq!(read_modstxt(&w.p).unwrap().1["ModB"], false);
+}
+
+#[test]
+fn move_swaps_with_the_named_neighbour() {
+    let f = fx();
+    let ctx = Arc::new(f.ctx);
+    let (c, _) = crate::server::post(&ctx, "/api/move", &json!({"name": "ModA", "with": "ModC"}));
+    assert_eq!(c, 200);
+    assert_eq!(read_modstxt(&f.p).unwrap().0, ["BPModLoaderMod", "ModC", "ModB", "ModA"]);
+}
+
+#[test]
+fn zip_update_keeps_old_files_and_system_mods() {
+    let f = fx();
+    put(&f.p.mods.join("ModA/key.txt"), "F9");
+    put(&f.p.mods.join("Keybinds/Scripts/main.lua"), "mine");
+    let src = f.root.join("src");
+    put(&src.join("ModA/Scripts/main.lua"), "-- v2");
+    put(&src.join("Keybinds/Scripts/main.lua"), "bundled");
+    put(&src.join("LiveLua/Scripts/main.lua"), "live");
+    let zip = f.root.join("u.zip");
+    assert!(std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&src).args(["ModA", "Keybinds", "LiveLua"]).status().unwrap().success());
+    crate::install::install(&f.p, "u.zip", &fs::read(&zip).unwrap(), true).unwrap();
+    assert_eq!(fs::read_to_string(f.p.mods.join("ModA/Scripts/main.lua")).unwrap(), "-- v2");
+    assert_eq!(fs::read_to_string(f.p.mods.join("ModA/key.txt")).unwrap(), "F9");
+    assert_eq!(fs::read_to_string(f.p.mods.join("Keybinds/Scripts/main.lua")).unwrap(), "mine");
+    assert!(!f.p.mods.join("LiveLua").exists());
+}
+
+
+#[test]
+fn config_save_keeps_cp1251_bytes_first_backup_and_sections() {
+    let f = fx();
+    let orig: &[u8] = b"; \xcf\xf0\x85\xe8\xe2\xe5\xf2\n[a]\nk=1\n[b]\nk=2\n";
+    let ini = f.p.mods.join("ModC/config.ini");
+    fs::write(&ini, orig).unwrap();
+    let keys: Vec<String> = read_config(&f.p, "ModC").unwrap()["fields"].as_array().unwrap().iter().map(|x| x["key"].as_str().unwrap().to_string()).collect();
+    assert_eq!(keys, ["a|k", "b|k"]);
+    let mut v = Map::new();
+    v.insert("a|k".into(), json!("5"));
+    write_config(&f.p, "ModC", &v).unwrap();
+    v.insert("a|k".into(), json!("6"));
+    write_config(&f.p, "ModC", &v).unwrap();
+    assert_eq!(fs::read(&ini).unwrap(), b"; \xcf\xf0\x85\xe8\xe2\xe5\xf2\n[a]\nk=6\n[b]\nk=2\n");
+    assert_eq!(fs::read(f.p.mods.join("ModC/config.ini.launcher_bak")).unwrap(), orig);
 }

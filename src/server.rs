@@ -1,16 +1,15 @@
-// HTTP: static UI files from the embedded web/ folder plus the JSON API.
+// The JSON API the window calls in-process, plus the embedded web/ art.
 use crate::builds::*;
 use crate::core::*;
 use crate::tr;
 use crate::diag::*;
 use crate::util::*;
 use include_dir::{include_dir, Dir};
-use serde_json::{json, Map, Value};
-use std::path::Path;
+use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
-use tiny_http::{Header, Method, Request, Response, Server};
 
 pub static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/web");
 /// Game textures and fonts are not in the public build: they come from <settings folder>/art
@@ -60,10 +59,11 @@ pub fn state(ctx: &Ctx, p: &Paths) -> R<Value> {
     drop(a);
     Ok(json!({"paths": p.json(), "mods": crate::workshop::annotate(ctx, mod_list(p)?), "log": analyze(ctx, p), "crashes": crashes(p), "paks": paks(p).iter().map(Pak::json).collect::<Vec<_>>(),
               "running": ctx.game_running(), "profiles": profs, "bisect": bisect_state(ctx), "auto": auto,
-              "runs": runs, "journal": jr, "suspects": suspects(ctx), "builds": builds_json(p), "vanilla": is_vanilla(p),
-              "ue4ss": p.win64.join("dwmapi.dll").is_file(), "fork": diyagi_fork(p), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "lang": crate::i18n::code(),
+              "runs": runs, "journal": jr, "suspects": suspects(ctx), "builds": builds_json(p), "vanilla": is_vanilla(p) || ctx.load_cfg().contains_key("vanilla_paks"),
+              "ue4ss": p.win64.join("dwmapi.dll").is_file(), "fork": diyagi_fork(p), "update": crate::update::state(), "autoCheckUpdates": auto_check(ctx), "notify": ctx.load_cfg().get("notify").map(truthy).unwrap_or(true), "lang": crate::i18n::code(),
               "wsUpdated": crate::workshop::UPDATED.lock().map(|u| json!({"n": u.0, "mods": u.1})).unwrap_or(Value::Null),
-              "menuKey": std::fs::read_to_string(p.mods.join("MiseryMenu/key.txt")).map(|s| s.trim().to_string()).unwrap_or_default(), "seen": ctx.load_cfg().get("seen").cloned().unwrap_or(Value::Null), "langSet": crate::i18n::setting()}))
+              "menuKey": std::fs::read_to_string(p.mods.join("MiseryMenu/key.txt")).map(|s| s.trim().to_string()).unwrap_or_default(), "seen": ctx.load_cfg().get("seen").cloned().unwrap_or(Value::Null), "langSet": crate::i18n::setting(),
+              "worlds": crate::worlds::worlds(p), "backups": crate::worlds::backups(p), "conflicts": crate::lint::conflicts(p)}))
 }
 
 pub fn auto_check(ctx: &Ctx) -> bool {
@@ -125,6 +125,12 @@ fn describe(url: &str, a: &Value) -> Option<String> {
         "/api/ue4ss/unfork" => tr!("UE4SS от Diyagi заменён обычным", "Diyagi's UE4SS replaced with the regular one").into(),
         "/api/config/set" => tr!("Изменены настройки {}", "Settings changed: {}", s("name")),
         "/api/config/reset" => tr!("Настройки {} сброшены к заводским", "Settings of {} reset to defaults", s("name")),
+        "/api/saves/backup" => tr!("Копия сохранений в MiseryBuilds/_saves", "Saves copied to MiseryBuilds/_saves").into(),
+        "/api/saves/restore" => tr!("Сохранения восстановлены из копии {}", "Saves restored from backup {}", s("name")),
+        "/api/saves/delete" => tr!("Удалена копия сохранений {}", "Save backup {} deleted", s("name")),
+        "/api/world/export" => tr!("Мир {} упакован в архив", "World {} exported", s("name")),
+        "/api/world/import" => tr!("Импорт мира из {}", "World imported from {}", s("file")),
+        "/api/mods/pack" => tr!("Моды упакованы в {}", "Mods packed to {}", s("dest")),
         "/api/auto/start" => tr!("Запущен автопоиск виновника", "Auto search started").into(),
         "/api/share/import" if a.get("apply").map(truthy).unwrap_or(false) => tr!("Применён код от другого лаунчера", "Share code applied").into(),
         "/api/install/undo" => tr!("Откат установки {}", "Install {} undone", s("stamp")),
@@ -143,6 +149,16 @@ pub fn post(ctx: &Arc<Ctx>, url: &str, a: &Value) -> (u16, Value) {
     // the game folder can be set before any game is found (the UI asks for it exactly then)
     if url == "/api/game" {
         return match A(a).s("path").and_then(|g| {
+            let g = g.trim().trim_matches('"').trim().to_string();
+            let mut gp = PathBuf::from(&g);
+            // the inner MISERY folder: go one level up
+            if !gp.join("MISERY").is_dir() && gp.join("Binaries").join("Win64").is_dir() {
+                if let Some(up) = gp.parent() { gp = up.to_path_buf(); }
+            }
+            if !gp.join("MISERY").join("Binaries").join("Win64").is_dir() {
+                return Err(tr!("В этой папке нет MISERY\\Binaries\\Win64. Укажи папку steamapps\\common\\MISERY.", "No MISERY\\Binaries\\Win64 in this folder. Enter the steamapps\\common\\MISERY folder.").to_string());
+            }
+            let g = path_str(&gp);
             ctx.cfg_edit(|c| {
                 c.insert("game".into(), Value::String(g));
                 Ok(())
@@ -176,6 +192,13 @@ pub fn post(ctx: &Arc<Ctx>, url: &str, a: &Value) -> (u16, Value) {
                 }
                 Err(e) => (500, json!({"error": e})),
             }
+        }
+        "/api/notify" => {
+            let on = a.get("on").map(truthy).unwrap_or(true);
+            return match ctx.cfg_edit(|c| { c.insert("notify".into(), json!(on)); Ok(()) }) {
+                Ok(()) => (200, json!({"ok": true})),
+                Err(e) => (500, json!({"error": e})),
+            };
         }
         "/api/update/auto" => {
             let on = a.get("on").map(truthy).unwrap_or(true);
@@ -266,8 +289,16 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
         "/api/move" => {
             let (mut order, state) = read_modstxt(p)?;
             let name = q.s("name")?;
+            // `with` = the neighbour the player sees; mods missing from mods.txt are added first
+            if let Some(o) = a.get("with").and_then(|v| v.as_str()) {
+                for n in [&name, &o.to_string()] { if !order.contains(n) { order.push(n.clone()); } }
+                let (i, j) = (order.iter().position(|x| *x == name).unwrap(), order.iter().position(|x| x == o).unwrap());
+                order.swap(i, j);
+                write_modstxt(p, &order, &state)?;
+                return Ok(None);
+            }
             let d = q.v("dir").map(|v| v.as_i64().or(v.as_f64().map(|f| f as i64)).unwrap_or(0))?;
-            let i = order.iter().position(|x| *x == name).ok_or_else(|| format!("'{}' is not in list", name))? as i64;
+            let i = order.iter().position(|x| *x == name).ok_or_else(|| tr!("«{}» нет в списке", "'{}' is not in list", name))? as i64;
             let j = std::cmp::max(0, std::cmp::min(order.len() as i64 - 1, i + d)) as usize;
             order.swap(i as usize, j);
             write_modstxt(p, &order, &state)?;
@@ -277,6 +308,13 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             let _ = crate::workshop::sync(ctx, p); // a failed copy must not block the game
             (ctx.hooks.launch)()?
         }
+        "/api/saves/backup" => backup_saves(p)?,
+        "/api/saves/restore" | "/api/world/import" if ctx.game_running() => return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into())),
+        "/api/saves/restore" => crate::worlds::restore(p, &q.s("name")?)?,
+        "/api/saves/delete" => crate::worlds::backup_delete(p, &q.s("name")?)?,
+        "/api/world/export" => return Ok(Some(json!({"file": crate::worlds::export(p, &q.s("name")?, &q.s("dest")?)?}))),
+        "/api/world/import" => return Ok(Some(crate::worlds::import(p, &q.s("file")?, q.get("replace").map(truthy).unwrap_or(false))?)),
+        "/api/mods/pack" => return Ok(Some(json!({"file": crate::install::pack(p, q.v("mods")?.as_array().map(|a| a.as_slice()).unwrap_or(&[]), &q.s("dest")?)?}))),
         "/api/workshop/sync" => return Ok(Some(crate::workshop::sync(ctx, p)?)),
         "/api/menukey" => {
             let k = q.s("key")?;
@@ -307,6 +345,9 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
                     "log" => p.log.clone(),
                     "ue4ss_ini" => p.ue4ss.join("UE4SS-settings.ini"),
                     "crashes" => p.crashes.clone(),
+                    "savegames" => crate::worlds::saves_dir(p),
+                    "saves" => { let d = broot(p).join("_saves"); let _ = std::fs::create_dir_all(&d); d }
+                    "moddir" => p.mods.join(q.s("name")?),
                     _ => return Err(key_err(&what).into()),
                 }
             } else {
@@ -371,7 +412,7 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             if ctx.load_cfg().get("bisect").map(truthy).unwrap_or(false) {
                 return Err(Err409(tr!("Сначала закончи поиск сломанного мода", "Finish the broken mod search first").into()));
             }
-            if is_vanilla(p) {
+            if is_vanilla(p) || ctx.load_cfg().contains_key("vanilla_paks") {
                 return Err(Err409(tr!("Сначала верни моды (выключи «Чистую игру»)", "Bring the mods back first (turn off Clean game)").into()));
             }
             match url {
@@ -387,7 +428,7 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             if ctx.game_running() {
                 return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into()));
             }
-            if ctx.load_cfg().get("bisect").map(truthy).unwrap_or(false) || is_vanilla(p) {
+            if ctx.load_cfg().get("bisect").map(truthy).unwrap_or(false) || is_vanilla(p) || ctx.load_cfg().contains_key("vanilla_paks") {
                 return Err(Err409(tr!("Сначала закончи ручной поиск / верни моды", "Finish the manual search / bring the mods back first").into()));
             }
             let symptom = q.get("symptom").map(py_str).unwrap_or_else(|| "crash".into());
@@ -420,6 +461,10 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
         "/api/ue4ss" => {
             if ctx.game_running() {
                 return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into()));
+            }
+            // a new dwmapi.dll in Clean game would leave the paks off with UE4SS back
+            if is_vanilla(p) || ctx.load_cfg().contains_key("vanilla_paks") {
+                return Err(Err409(tr!("Сначала верни моды: выключи «Чистую игру»", "Bring the mods back first: switch Clean game off").into()));
             }
             install_ue4ss(p, &UE4SS_BASE)?;
         }
@@ -474,118 +519,22 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
     Ok(None)
 }
 
-fn ctype(name: &str) -> &'static str {
-    match Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "html" => "text/html; charset=utf-8",
-        "css" => "text/css",
-        "js" => "application/javascript",
-        "png" => "image/png",
-        "ttf" => "font/ttf",
-        _ => "application/octet-stream",
-    }
-}
-
-fn send(req: Request, code: u16, body: Vec<u8>, ct: &str) {
-    let r = Response::from_data(body)
-        .with_status_code(code)
-        .with_header(Header::from_bytes("Content-Type", ct).unwrap())
-        .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
-    let _ = req.respond(r);
-}
-
-fn send_json(req: Request, code: u16, v: &Value) {
-    send(req, code, serde_json::to_vec(v).unwrap_or_default(), "application/json; charset=utf-8");
-}
-
-fn header(req: &Request, name: &str) -> Option<String> {
-    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string())
-}
-
-fn host_name(netloc: &str) -> &str { netloc.rsplit_once(':').map_or(netloc, |x| x.0) }
-pub(crate) fn local_host(h: Option<&str>) -> bool { matches!(h.map(host_name), Some("127.0.0.1") | Some("localhost")) }
-pub(crate) fn local_origin(o: &str) -> bool {
-    o.strip_prefix("http://").map_or(false, |rest| !rest.contains('/') && local_host(Some(rest)))
-}
-
-fn handle(ctx: &Arc<Ctx>, mut req: Request) {
-    let url = req.url().split('?').next().unwrap_or("/").to_string();
-    // DNS rebinding: a foreign site resolved to 127.0.0.1 still sends its own name as Host
-    // and a page of another local server (other port) must not post here: Origin has to be this exact host:port
-    let host = header(&req, "Host");
-    if !local_host(host.as_deref()) || header(&req, "Origin").filter(|o| !o.is_empty()).map_or(false, |o| !local_origin(&o) || Some(&o[7..]) != host.as_deref()) {
-        return send_json(req, 403, &json!({"error": "forbidden"}));
-    }
-    match req.method() {
-        Method::Get => {
-            if url == "/api/state" {
-                ctx.ping();
-                return match ctx.paths() {
-                    None => send_json(req, 200, &json!({"noGame": true, "lang": crate::i18n::code(), "langSet": crate::i18n::setting()})),
-                    Some(p) => match { crate::workshop::sync_if_changed(ctx, &p); state(ctx, &p) } {
-                        Ok(v) => send_json(req, 200, &v),
-                        Err(e) => send_json(req, 500, &json!({"error": e})),
-                    },
-                };
-            }
-            let rel = url.trim_start_matches('/');
-            let rel = if rel.is_empty() { "index.html" } else { rel };
-            if rel.split('/').any(|s| s == ".." || s.is_empty() || s.contains('\\') || s.contains(':')) {
-                return send_json(req, 404, &json!({"error": "not found"}));
-            }
-            match WEB.get_file(rel).map(|f| f.contents().to_vec()).or_else(|| art_file(ctx, rel)) {
-                Some(b) => send(req, 200, b, ctype(rel)),
-                None => send_json(req, 404, &json!({"error": "not found"})),
-            }
+/// what the window shows: the full state, or noGame when the folder is unknown
+pub fn get_state(ctx: &Ctx) -> Value {
+    match ctx.paths() {
+        None => json!({"noGame": true, "lang": crate::i18n::code(), "langSet": crate::i18n::setting()}),
+        Some(p) => {
+            crate::workshop::sync_if_changed(ctx, &p);
+            state(ctx, &p).unwrap_or_else(|e| json!({"error": e}))
         }
-        Method::Post => {
-            let mut body = vec![];
-            let _ = req.as_reader().read_to_end(&mut body);
-            if url == "/api/install" {
-                let name = header(&req, "X-Name").map(|n| pct_decode(&n)).unwrap_or_default();
-                let r = ctx.paths().ok_or_else(|| tr!("игра не найдена", "game not found").to_string()).and_then(|p| crate::install::install(&p, &name, &body, header(&req, "X-Keep").as_deref() != Some("0")));
-                return match r {
-                    Ok((v, st)) => { journal_undo(ctx, &tr!("Установлено из {}: {}", "Installed from {}: {}", name, v.join(", ")), &st); send_json(req, 200, &json!({"ok": true, "done": v})) }
-                    Err(e) => { journal(ctx, &tr!("Установка {}", "Install {}", name), Some(&e)); send_json(req, 500, &json!({"error": e})) }
-                };
-            }
-            let a: Value = if body.is_empty() { json!({}) } else {
-                match serde_json::from_slice(&body) {
-                    Ok(v) => v,
-                    Err(_) => return send_json(req, 400, &json!({"error": "bad json"})),
-                }
-            };
-            let (code, v) = post(ctx, &url, &a);
-            send_json(req, code, &v);
-        }
-        _ => send_json(req, 501, &json!({"error": "unsupported method"})),
     }
 }
 
-/// start the server on a random local port with a few worker threads; returns the port
-pub fn serve(ctx: Arc<Ctx>) -> Result<u16, String> {
-    let srv = Arc::new(Server::http("127.0.0.1:0").map_err(|e| e.to_string())?);
-    let port = srv.server_addr().to_ip().map(|a| a.port()).ok_or("no port")?;
-    for _ in 0..8 {
-        let (s, c) = (srv.clone(), ctx.clone());
-        thread::spawn(move || {
-            for req in s.incoming_requests() {
-                handle(&c, req);
-            }
-        });
+/// install one dropped or picked file (zip/7z/pak/utoc/ucas); keep = keep the user's settings
+pub fn install_file(ctx: &Ctx, name: &str, body: &[u8], keep: bool) -> (u16, Value) {
+    let r = ctx.paths().ok_or_else(|| tr!("игра не найдена", "game not found").to_string()).and_then(|p| crate::install::install(&p, name, body, keep));
+    match r {
+        Ok((v, st)) => { journal_undo(ctx, &tr!("Установлено из {}: {}", "Installed from {}: {}", name, v.join(", ")), &st); (200, json!({"ok": true, "done": v})) }
+        Err(e) => { journal(ctx, &tr!("Установка {}", "Install {}", name), Some(&e)); (500, json!({"error": e})) }
     }
-    Ok(port)
-}
-
-fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

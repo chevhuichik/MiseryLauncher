@@ -163,7 +163,8 @@ pub fn bisect_start(ctx: &Ctx, p: &Paths) -> R<()> {
 pub fn bisect_stop(ctx: &Ctx, p: &Paths) -> R<()> {
     let b = ctx.cfg_edit(|c| Ok(c.shift_remove("bisect")))?;
     match b {
-        Some(v) if !v.is_null() => bisect_restore(p, &Bisect::from_value(&v)),
+        // a finished search already restored the mods; restoring again would re-enable the culprit the player switched off
+        Some(v) if !v.is_null() => { let b = Bisect::from_value(&v); if b.done.is_some() { Ok(()) } else { bisect_restore(p, &b) } }
         _ => Ok(()),
     }
 }
@@ -354,7 +355,7 @@ pub fn auto_search(ctx: &Ctx, symptom: &str, settle: f64) {
         while !stopped(ctx) {
             let b = match ctx.load_cfg().get("bisect") {
                 Some(v) if v.is_object() => Bisect::from_value(v),
-                _ => return Err("'bisect'".into()),
+                _ => return Err(tr!("Поиск не запущен", "No search is running").into()),
             };
             if b.done.is_some() || b.suspects.is_empty() {
                 break;

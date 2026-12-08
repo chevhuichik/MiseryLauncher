@@ -36,12 +36,12 @@ const INFO: &[(&str, Tr, Tr)] = &[
     ("ImmersiveSound", ("Звук", "Sound"), ("Сердцебиение при низком здоровье, порывы ветра зимой.", "Heartbeat at low health, wind gusts in winter.")),
     ("ScopeGlass", ("Оружие", "Weapons"), ("Стекло и сетка прицела видны всегда.", "Scope glass and reticle always visible.")),
     ("ScopeShadow", ("Оружие", "Weapons"), ("Тень трубы в оптике и картинка в окуляре. Нужен пак z_ScopeShadow_P.", "Scope tube shadow and eyepiece picture. Needs the z_ScopeShadow_P pak.")),
-    ("MiseryCheats", ("Читы", "Cheats"), ("DevKit: предметы, читы игрока, создание мобов, метель. PageUp. Только для хоста.", "DevKit: items, player cheats, mob spawning, blizzard. PageUp. Host only.")),
+    ("DevKit", ("DevKit", "DevKit"), ("DevKit: предметы, ноклип, читы, все мобы, игроки (ТП, убить, кик), метель. PageUp. Только для хоста.", "DevKit: items, noclip, cheats, every mob, players (teleport, kill, kick), blizzard. PageUp. Host only.")),
     ("Blizzard", ("Графика", "Graphics"), ("Хлопья вместо шариков, ветер, метели с белой мглой; опция туман игры.", "Snowflakes instead of dots, wind, whiteout blizzards; optional game fog.")),
     ("SaveBackup", ("Сервис", "Utility"), ("Резервные копии сохранений.", "Save backups.")),
     ("PlacementGrid", ("Строительство", "Building"), ("Сетка для установки построек.", "Placement grid for building.")),
     ("ModConfig", ("Сервис", "Utility"), ("Старая страница MOD CONFIG в меню Esc. Заменена модом MiseryMenu, вместе не включать.", "Old MOD CONFIG page in the Esc menu. Replaced by MiseryMenu, do not enable both.")),
-    ("MiseryMenu", ("Сервис", "Utility"), ("Окно МОДЫ в игре: главное меню, Esc и F10. Настройки и включение модов.", "In-game MODS window: main menu, Esc and F10. Mod settings and on/off.")),
+    ("MiseryMenu", ("Сервис", "Utility"), ("Окно МОДЫ в игре: главное меню, Esc и F9. Настройки и включение модов.", "In-game MODS window: main menu, Esc and F9. Mod settings and on/off.")),
     ("QOLTweaks", ("Удобство", "Quality of life"), ("Сортировка, быстрое складывание, размер интерфейса.", "Sorting, quick stacking, UI scale.")),
     ("BetterBaseBuilding", ("Строительство", "Building"), ("Улучшенное строительство базы.", "Better base building.")),
     ("BodyDrag", ("Удобство", "Quality of life"), ("Перетаскивание тел. Нужен пак MiseryBodyDrag_P.", "Body dragging. Needs the MiseryBodyDrag_P pak.")),
@@ -170,6 +170,30 @@ pub fn proc_real() -> Proc {
     }
 }
 
+/// true when this is the only launcher; otherwise the running one is brought to the front.
+/// Waits up to 12 s so an update restart (new exe starts before the old one exits) still gets through.
+pub fn single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    // one launcher per settings folder: a copy with its own APPDATA (portable, tests) is a different launcher
+    let key: String = std::env::var("APPDATA").unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let name: Vec<u16> = format!("Local\\MiseryLauncher_{}", key).encode_utf16().chain(Some(0)).collect();
+    // long enough for an update restart even when the old process is slow to exit (AV scan)
+    for _ in 0..40 {
+        let h = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if h.is_null() { return true; } // cannot tell: do not block the start
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS { return true; } // the handle stays open until the process ends
+        unsafe { CloseHandle(h) };
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow};
+    for title in ["MISERY — моды", "MISERY mods"] {
+        let w: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let h = unsafe { FindWindowW(std::ptr::null(), w.as_ptr()) };
+        if !h.is_null() { unsafe { ShowWindow(h, 9); SetForegroundWindow(h); } break; }
+    }
+    false
+}
+
 pub fn shell_open(target: &str) -> R<()> {
     use std::os::windows::ffi::OsStrExt;
     let w: Vec<u16> = std::ffi::OsStr::new(target).encode_wide().chain(Some(0)).collect();
@@ -249,9 +273,18 @@ impl Ctx {
 
     // ---------- settings ----------
     pub fn load_cfg(&self) -> Map<String, Value> {
-        match fs::read(&self.cfg_path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        let raw = fs::read(&self.cfg_path).ok();
+        match raw.as_ref().and_then(|b| serde_json::from_slice::<Value>(b).ok()) {
             Some(Value::Object(m)) => m,
-            _ => Map::new(),
+            _ => {
+                // unparsable file: keep it as .bad so the next save does not wipe profiles and the bisect record
+                if raw.map_or(false, |b| !b.is_empty()) {
+                    let mut bad = self.cfg_path.clone().into_os_string();
+                    bad.push(".bad");
+                    let _ = fs::rename(&self.cfg_path, PathBuf::from(bad));
+                }
+                Map::new()
+            }
         }
     }
 
@@ -267,7 +300,7 @@ impl Ctx {
         }
         let tid: String = format!("{:?}", std::thread::current().id()).chars().filter(|c| c.is_ascii_digit()).collect();
         let mut tmp = self.cfg_path.clone().into_os_string();
-        tmp.push(format!(".{}.tmp", tid));
+        tmp.push(format!(".{}.{}.tmp", std::process::id(), tid));
         let tmp = PathBuf::from(tmp);
         fs::write(&tmp, buf).map_err(e2s)?;
         fs::rename(&tmp, &self.cfg_path).map_err(e2s)
@@ -406,8 +439,12 @@ pub fn set_enabled_txt(p: &Paths, name: &str, on: bool) -> R<()> {
 
 pub fn mod_list(p: &Paths) -> R<Vec<Value>> {
     let (order, state) = read_modstxt(p)?;
-    let rd = fs::read_dir(&p.mods).map_err(|e| format!("{}: '{}'", e, path_str(&p.mods)))?;
-    let mut folders: Vec<String> = rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|d| d != "shared").collect();
+    let rd = match fs::read_dir(&p.mods) {
+        Ok(r) => Some(r),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, // no UE4SS yet: empty list, the page still draws
+        Err(e) => return Err(format!("{}: '{}'", e, path_str(&p.mods))),
+    };
+    let mut folders: Vec<String> = rd.into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|d| d != "shared").collect();
     folders.sort();
     let mut names = order.clone();
     names.extend(folders.into_iter().filter(|d| !order.contains(d)));
@@ -961,7 +998,7 @@ fn guess(k: &str, v: &str, label: Option<&str>) -> Map<String, Value> {
     m
 }
 
-fn ext_of(f: &Path) -> String {
+pub fn ext_of(f: &Path) -> String {
     f.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
 
@@ -1004,10 +1041,12 @@ pub fn read_config(p: &Paths, name: &str) -> R<Value> {
             hint.clear();
         }
     } else {
+        let mut sec = String::new();
         for l in splitlines(&text) {
             let t = l.trim();
             if t.starts_with('[') && t.ends_with(']') && t.len() >= 2 {
                 cat = t[1..t.len() - 1].to_string();
+                sec = cat.clone();
             } else if let Some(r) = t.strip_prefix("; @title ") {
                 title = r.to_string();
             } else if let Some((k, h)) = t.strip_prefix("; @help ").and_then(|r| r.split_once(' ')) {
@@ -1043,6 +1082,7 @@ pub fn read_config(p: &Paths, name: &str) -> R<Value> {
                 fd.insert("key".into(), json!(k));
                 fd.insert("value".into(), json!(if is_bool { v.to_lowercase() } else { v.to_string() }));
                 fd.insert("cat".into(), json!(cat));
+                fd.insert("sec".into(), json!(sec)); // the real [section]; "; @category" only changes the UI group
                 fields.push(Value::Object(fd));
             }
             hint.clear();
@@ -1051,13 +1091,23 @@ pub fn read_config(p: &Paths, name: &str) -> R<Value> {
     for fd in fields.iter_mut() {
         if let Some(h) = fd["key"].as_str().and_then(|k| help.get(k)) { fd["help"] = json!(h); }
     }
+    // the same key in two ini sections: one field per section, keyed "section|key"
+    if ext_of(&f) == ".ini" {
+        let keys: Vec<String> = fields.iter().map(|fd| fd["key"].as_str().unwrap_or("").to_string()).collect();
+        for fd in fields.iter_mut() {
+            let k = fd["key"].as_str().unwrap_or("").to_string();
+            if keys.iter().filter(|x| **x == k).count() > 1 { fd["key"] = json!(format!("{}|{}", fd["sec"].as_str().unwrap_or(""), k)); }
+        }
+    }
     Ok(json!({"title": title, "fields": fields, "file": rel(&f, &p.mods)}))
 }
 
-fn backup_and_replace(f: &Path, out: &str) -> R<()> {
+fn utf16(b: &[u8]) -> bool { b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) }
+
+fn backup_and_replace(f: &Path, out: &[u8]) -> R<()> {
     let mut b = f.as_os_str().to_owned();
     b.push(".launcher_bak");
-    copy2(f, Path::new(&b)).map_err(e2s)?;
+    if !Path::new(&b).exists() { copy2(f, Path::new(&b)).map_err(e2s)?; } // the first backup is the player's original: keep it
     let mut t = f.as_os_str().to_owned();
     t.push(".tmp");
     let t = PathBuf::from(t);
@@ -1097,9 +1147,25 @@ pub(crate) fn lua_escape(s: &str) -> String {
 }
 
 pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()> {
-    let f = find_cfg(p, name).ok_or("expected str, bytes or os.PathLike object, not NoneType")?;
+    let f = find_cfg(p, name).ok_or(tr!("у мода нет файла настроек", "this mod has no settings file"))?;
     let ext = ext_of(&f);
-    let text = read_text(&f).map_err(e2s)?;
+    // not valid UTF-8 (cp1251 comments): edit it as one char per byte so every other byte is written back untouched
+    let bytes = fs::read(&f).map_err(e2s)?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes).to_vec();
+    if utf16(&bytes) { return Err(tr!("файл в UTF-16: измени его вручную", "the file is UTF-16: edit it by hand").into()); }
+    let raw_mode = ext != ".json" && std::str::from_utf8(&bytes).is_err();
+    let text = if raw_mode { bytes.iter().map(|&b| b as char).collect::<String>().replace("\r\n", "\n").replace('\r', "\n") } else { read_text(&f).map_err(e2s)? };
+    // raw mode is cp1251 in practice: typed Cyrillic goes in as cp1251 bytes, anything else unknown becomes '?'
+    let enc = |s: String| -> String {
+        if !raw_mode { return s; }
+        s.chars().map(|c| match c as u32 {
+            0..=0x7F => c,
+            0x410..=0x44F => char::from_u32(c as u32 - 0x410 + 0xC0).unwrap(),
+            0x401 => char::from_u32(0xA8).unwrap(),
+            0x451 => char::from_u32(0xB8).unwrap(),
+            _ => '?',
+        }).collect()
+    };
     let out;
     if ext == ".json" {
         let mut data: Value = serde_json::from_str(&text).map_err(e2s)?;
@@ -1117,7 +1183,9 @@ pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()>
         }
         out = serde_json::to_string_pretty(&data).map_err(e2s)?;
     } else {
-        let mut lines = splitlines(&text);
+        // raw mode splits on LF only: byte 0x85 ("…" in cp1251) is a line break for splitlines
+        let mut lines = if raw_mode { text.lines().map(String::from).collect() } else { splitlines(&text) };
+        let mut sec = String::new();
         for l in lines.iter_mut() {
             if ext == ".lua" {
                 if let Some(m) = LUA_LINE.captures(l) {
@@ -1126,7 +1194,7 @@ pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()>
                         let nv = if matches!(v, Value::Bool(_)) || old.as_str() == "true" || old.as_str() == "false" {
                             (if is_one_of(v, &["true"]) { "true" } else { "false" }).to_string()
                         } else if old.as_str().starts_with('"') || old.as_str().starts_with('\'') {
-                            format!("\"{}\"", lua_escape(&py_str(v)))
+                            enc(format!("\"{}\"", lua_escape(&py_str(v))))
                         } else {
                             // an unquoted value is a number: anything else would land in the mod as Lua code
                             let f = py_float(v)?;
@@ -1138,9 +1206,12 @@ pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()>
                 }
             } else {
                 let t = l.trim();
-                if t.contains('=') && !matches!(t.chars().next(), Some(';') | Some('#')) {
+                if t.starts_with('[') && t.ends_with(']') && t.len() >= 2 {
+                    sec = t[1..t.len() - 1].to_string();
+                } else if t.contains('=') && !matches!(t.chars().next(), Some(';') | Some('#')) {
                     let k = t.split_once('=').unwrap().0.trim();
-                    if let Some(v) = values.get(k) {
+                    // a key that exists in two sections is listed as "section|key"
+                    if let Some(v) = values.get(&format!("{}|{}", sec, k)).or_else(|| values.get(k)) {
                         let i = l.find('=').unwrap();
                         let vs = match v {
                             Value::Bool(true) => "true".to_string(),
@@ -1148,14 +1219,14 @@ pub fn write_config(p: &Paths, name: &str, values: &Map<String, Value>) -> R<()>
                             o => py_str(o),
                         };
                         if vs.chars().any(|c| c.is_control()) { return Err(format!("{}: control characters are not allowed", k)); }
-                        *l = format!("{}{}{}", &l[..i + 1], if l[..i].ends_with(' ') { " " } else { "" }, vs);
+                        *l = format!("{}{}{}", &l[..i + 1], if l[..i].ends_with(' ') { " " } else { "" }, enc(vs));
                     }
                 }
             }
         }
         out = lines.join("\n") + "\n";
     }
-    backup_and_replace(&f, &out)
+    if raw_mode { backup_and_replace(&f, &out.chars().map(|c| c as u8).collect::<Vec<u8>>()) } else { backup_and_replace(&f, out.as_bytes()) }
 }
 
 // ---------- engine-side ini files as forms: a curated list per file; nothing outside the list is ever written ----------
@@ -1304,6 +1375,8 @@ pub fn read_ini_set(set: &IniSet, sid: &str) -> R<Value> {
 pub fn write_ini_set(set: &IniSet, sid: &str, values: &Map<String, Value>) -> R<()> {
     let spec: std::collections::HashMap<String, &str> = set.fields.iter().map(|(s, k, t, _, _)| (format!("{}|{}", s, k), *t)).collect();
     let f = &set.path;
+    // UE saves an ini with non-ANSI text as UTF-16: UTF-8 lines added to it would break the file
+    if fs::read(f).map_or(false, |b| utf16(&b)) { return Err(tr!("файл в UTF-16: измени его вручную", "the file is UTF-16: edit it by hand").into()); }
     let mut lines = file_lines(f);
     let mut sec = String::new();
     let mut done = std::collections::HashSet::new();
@@ -1348,7 +1421,7 @@ pub fn write_ini_set(set: &IniSet, sid: &str, values: &Map<String, Value>) -> R<
     if f.is_file() {
         let mut b = f.as_os_str().to_owned();
         b.push(".launcher_bak");
-        copy2(f, Path::new(&b)).map_err(e2s)?;
+        if !Path::new(&b).exists() { copy2(f, Path::new(&b)).map_err(e2s)?; }
     }
     fs::write(&tmp, out).map_err(e2s)?;
     fs::rename(&tmp, f).map_err(e2s)

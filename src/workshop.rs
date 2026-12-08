@@ -74,7 +74,7 @@ fn recorded(v: &Value) -> Map<String, Value> {
 /// enable new UE4SS mods in mods.txt. Never runs while the game is running.
 pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
     if ctx.game_running() {
-        return Err(tr!("Закройте игру: моды из Мастерской ставятся только при закрытой игре", "Close the game first: Workshop mods install only while it is closed").into());
+        return Err(tr!("Закрой игру: моды из Мастерской ставятся только при закрытой игре", "Close the game first: Workshop mods install only while it is closed").into());
     }
     let prev: Map<String, Value> = ctx.load_cfg().get("workshop").and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let mut now = Map::new();
@@ -110,7 +110,8 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
                 if let Some(d) = dst.parent() { fs::create_dir_all(d).map_err(e2s)?; }
                 // the same mod was already installed by hand: keep that copy, an unsubscribe puts it back
                 let pre = pre_path(&dst);
-                if dst.is_file() && !old.contains_key(&rel_str(rel)) && !pre.exists() { fs::rename(&dst, &pre).map_err(e2s)?; }
+                // (a file with the source's size and time is our own copy from a half-failed sync, not the player's)
+                if dst.is_file() && !old.contains_key(&rel_str(rel)) && !pre.exists() && stamp(&dst) != st { fs::rename(&dst, &pre).map_err(e2s)?; }
                 copy2(&src, &dst).map_err(e2s)?;
                 copied += 1;
                 if old.contains_key(&rel_str(rel)) { updated.insert(mod_of(&rel_str(rel))); } // the author's update, not a first install
@@ -123,6 +124,10 @@ pub fn sync(ctx: &Ctx, p: &Paths) -> R<Value> {
             }
         }
         now.insert(id, Value::Object(files));
+    }
+    // still subscribed (acf lists it) but the folder is missing for a moment: keep its files and record untouched
+    for (id, v) in &prev {
+        if !now.contains_key(id) && subs.as_ref().map_or(false, |s| s.contains(id)) { now.insert(id.clone(), v.clone()); }
     }
     let keep: HashSet<String> = now.values().flat_map(|v| recorded(v).into_iter().map(|x| x.0)).collect();
     let mut gone_mods = HashSet::new();
@@ -220,7 +225,7 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
 /// A Workshop mod is refused: Steam would bring it back, the user has to unsubscribe.
 pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<String> {
     if ctx.game_running() {
-        return Err(tr!("Закройте игру, потом удаляйте моды", "Close the game first, then delete mods").into());
+        return Err(tr!("Закрой игру, потом удаляй моды", "Close the game first, then delete mods").into());
     }
     if name.is_empty() || name.contains(['/', '\\', ':']) || name.contains("..") || name.starts_with('.') {
         return Err(tr!("Плохое имя мода", "Bad mod name").into());
@@ -240,7 +245,7 @@ pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<
             .flat_map(|e| [root.join(format!("{}.{}", name, e)), root.join(format!("{}.{}.off", name, e))]).filter(|f| f.is_file()).collect();
         if files.is_empty() { return Err(tr!("Пак не найден", "Pak not found").into()) }
         if files.iter().any(|f| f.strip_prefix(&p.game).map_or(false, |r| ws.iter().any(|w| w.trim_end_matches(".off") == rel_str(r).trim_end_matches(".off")))) {
-            return Err(tr!("Это пак из Мастерской Steam: отпишитесь от него в Steam", "This pak comes from the Steam Workshop: unsubscribe in Steam").into());
+            return Err(tr!("Это пак из Мастерской Steam: отпишись от него в Steam", "This pak comes from the Steam Workshop: unsubscribe in Steam").into());
         }
         let to = trash.join("Paks").join(dir);
         fs::create_dir_all(&to).map_err(e2s)?;
@@ -250,7 +255,7 @@ pub fn delete_mod(ctx: &Ctx, p: &Paths, kind: &str, dir: &str, name: &str) -> R<
         if !src.is_dir() { return Err(tr!("Мод не найден", "Mod not found").into()) }
         let prefix = format!("MISERY/Binaries/Win64/ue4ss/Mods/{}/", name);
         if ws.iter().any(|w| w.starts_with(&prefix)) {
-            return Err(tr!("Это мод из Мастерской Steam: отпишитесь от него в Steam, лаунчер уберёт его сам", "This mod comes from the Steam Workshop: unsubscribe in Steam and the launcher removes it").into());
+            return Err(tr!("Это мод из Мастерской Steam: отпишись от него в Steam, лаунчер уберёт его сам", "This mod comes from the Steam Workshop: unsubscribe in Steam and the launcher removes it").into());
         }
         let to = trash.join("Mods");
         fs::create_dir_all(&to).map_err(e2s)?;

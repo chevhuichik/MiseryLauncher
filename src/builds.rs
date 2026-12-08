@@ -187,7 +187,7 @@ pub fn stamp() -> String {
     format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
-fn backup_saves(p: &Paths) -> R<()> {
+pub fn backup_saves(p: &Paths) -> R<()> {
     let sv = p.crashes.parent().map(|x| x.join("SaveGames")).unwrap_or_default();
     if !sv.is_dir() {
         return Ok(());

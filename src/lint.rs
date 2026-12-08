@@ -63,3 +63,32 @@ pub fn lint_mods(p: &Paths) -> Vec<(String, Vec<Finding>)> {
     }
     res
 }
+
+/// Conflicts visible before a run: two versions of one pak (same pak_key), and several enabled Lua mods
+/// hooking the same game function (they may fight over it; not always a bug). Heuristic, from the files only.
+pub fn conflicts(p: &Paths) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    static HOOK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:RegisterHook|NotifyOnNewObject)\s*\(\s*["']([^"']+)["']"#).unwrap());
+    let mut out = vec![];
+    let mut by_key: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for x in paks(p).iter().filter(|x| x.on) {
+        by_key.entry(crate::install::pak_key(&x.name)).or_default().push(x.name.clone());
+    }
+    for v in by_key.values().filter(|v| v.len() > 1) {
+        out.push(json!({"kind": "pak", "mods": v, "what": ""}));
+    }
+    let mut hooks: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for m in mod_list(p).unwrap_or_default().iter().filter(|m| m["on"] == true && m["kind"] == "lua" && m["system"] != true) {
+        let n = m["name"].as_str().unwrap_or("").to_string();
+        let mut seen = HashSet::new();
+        for f in crate::util::walk_files(&p.mods.join(&n).join("Scripts")).iter().filter(|f| f.extension().map_or(false, |e| e == "lua")) {
+            for c in HOOK.captures_iter(&read_text(f).unwrap_or_default()) {
+                if seen.insert(c[1].to_string()) { hooks.entry(c[1].to_string()).or_default().push(n.clone()); }
+            }
+        }
+    }
+    for (h, v) in hooks.into_iter().filter(|(_, v)| v.len() > 1) {
+        out.push(json!({"kind": "hook", "mods": v, "what": h}));
+    }
+    out
+}
