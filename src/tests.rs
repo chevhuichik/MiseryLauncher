@@ -2197,3 +2197,137 @@ fn config_save_keeps_cp1251_bytes_first_backup_and_sections() {
     assert_eq!(fs::read(&ini).unwrap(), b"; \xcf\xf0\x85\xe8\xe2\xe5\xf2\n[a]\nk=6\n[b]\nk=2\n");
     assert_eq!(fs::read(f.p.mods.join("ModC/config.ini.launcher_bak")).unwrap(), orig);
 }
+
+fn zip_of(f: &Fx, src: &Path, name: &str, items: &[&str]) -> Vec<u8> {
+    let zip = f.root.join(name);
+    assert!(std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zip).arg("-C").arg(src).args(items).status().unwrap().success());
+    fs::read(zip).unwrap()
+}
+
+#[test]
+fn mod_list_without_ue4ss_is_empty() {
+    let f = fx();
+    fs::remove_dir_all(&f.p.mods).unwrap();
+    assert!(mod_list(&f.p).unwrap().iter().all(|m| m["kind"] == "pak")); // no Lua mods, paks still listed
+}
+
+#[test]
+fn api_game_rejects_a_wrong_folder_and_goes_up_from_the_inner_one() {
+    let f = fx();
+    let game = f.root.join("g2");
+    fs::create_dir_all(game.join("MISERY/Binaries/Win64")).unwrap();
+    fs::create_dir_all(f.root.join("empty")).unwrap();
+    let ctx = Arc::new(f.ctx);
+    let (c, v) = crate::server::post(&ctx, "/api/game", &json!({"path": path_str(&f.root.join("empty"))}));
+    assert_eq!(c, 500, "{}", v);
+    assert_ne!(ctx.load_cfg()["game"], json!(path_str(&game)));
+    // the inner MISERY folder, pasted with quotes as Explorer "Copy as path" gives it
+    let (c, v) = crate::server::post(&ctx, "/api/game", &json!({"path": format!("\"{}\" ", path_str(&game.join("MISERY")))}));
+    assert_eq!(c, 200, "{}", v);
+    assert_eq!(ctx.load_cfg()["game"], json!(path_str(&game)));
+}
+
+#[test]
+fn corrupt_settings_are_kept_as_bad_and_not_overwritten() {
+    let f = fx();
+    fs::write(&f.ctx.cfg_path, b"{ not json").unwrap();
+    assert!(f.ctx.load_cfg().is_empty());
+    let bad = f.ctx.cfg_path.with_file_name("settings.json.bad");
+    assert_eq!(fs::read(&bad).unwrap(), b"{ not json");
+    f.ctx.cfg_edit(|c| { c.insert("x".into(), json!(1)); Ok(()) }).unwrap();
+    assert_eq!(fs::read(&bad).unwrap(), b"{ not json");
+}
+
+#[test]
+fn second_launcher_finds_the_mutex_taken() {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    assert!(single_instance());
+    let key: String = std::env::var("APPDATA").unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let name: Vec<u16> = format!(r"Local\MiseryLauncher_{}", key).encode_utf16().chain(Some(0)).collect();
+    let h = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    assert!(!h.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS);
+    unsafe { CloseHandle(h) };
+}
+
+#[test]
+fn search_without_suspects_is_refused() {
+    let f = fx();
+    put(&f.p.modstxt, "BPModLoaderMod : 1\n");
+    for d in ["ModA", "ModB", "ModC"] { fs::remove_dir_all(f.p.mods.join(d)).unwrap(); }
+    for d in ["~mods", "LogicMods"] { fs::remove_dir_all(f.p.paks.join(d)).unwrap(); }
+    for e in ["pak", "ucas", "utoc"] { fs::remove_file(f.p.paks.join(format!("Alpha_P.{}", e))).unwrap(); }
+    assert!(bisect_start(&f.ctx, &f.p).is_err());
+    assert!(!f.ctx.load_cfg().contains_key("bisect"));
+}
+
+#[test]
+fn clean_game_is_refused_during_a_search() {
+    let f = fx();
+    bisect_start(&f.ctx, &f.p).unwrap();
+    let ctx = Arc::new(f.ctx);
+    assert_eq!(crate::server::post(&ctx, "/api/vanilla", &json!({"on": true})).0, 409);
+}
+
+#[test]
+fn game_settings_are_refused_while_the_game_runs() {
+    let mut f = fx();
+    f.ctx.hooks.running = Box::new(|| true);
+    let ctx = Arc::new(f.ctx);
+    assert_eq!(crate::server::post(&ctx, "/api/config/set", &json!({"name": "__game", "values": {}})).0, 409);
+}
+
+#[test]
+fn raw_python_errors_do_not_reach_the_player() {
+    let f = fx();
+    let ctx = Arc::new(f.ctx);
+    let (_, v) = crate::server::post(&ctx, "/api/toggle", &json!({}));
+    assert!(!v["error"].as_str().unwrap().starts_with('\''), "{}", v);
+    assert!(py_float(&json!([])).unwrap_err().contains("число"));
+}
+
+#[test]
+fn hand_made_save_backup_is_never_pruned() {
+    let f = fx();
+    crate::server::post(&Arc::new(Ctx::new(f.ctx.cfg_path.clone(), f.root.join("local"), Hooks::real())), "/api/saves/backup", &json!({}));
+    let kept: Vec<String> = list_names(&broot(&f.p).join("_saves")).into_iter().filter(|n| n.ends_with(".keep")).collect();
+    assert_eq!(kept.len(), 1);
+    for _ in 0..25 { backup_saves(&f.p).unwrap(); }
+    let root = broot(&f.p).join("_saves");
+    assert!(root.join(kept[0].trim_end_matches(".keep")).is_dir());
+    assert_eq!(list_names(&root).iter().filter(|n| !n.ends_with(".keep")).count(), 21);
+}
+
+#[test]
+fn failed_install_is_rolled_back() {
+    let f = fx();
+    let src = f.root.join("src");
+    put(&src.join("NewMod/Scripts/main.lua"), "-- new");
+    put(&src.join("extra_P.pak"), "pak");
+    fs::remove_dir_all(f.p.paks.join("~mods")).unwrap();
+    put(&f.p.paks.join("~mods"), "a file where the folder should be"); // the pak step fails after the mod was copied
+    let z = zip_of(&f, &src, "m.zip", &["NewMod", "extra_P.pak"]);
+    assert!(crate::install::install(&f.p, "m.zip", &z, true).is_err());
+    assert!(!f.p.mods.join("NewMod").exists());
+}
+
+#[test]
+fn two_versions_of_a_pak_in_one_archive_both_install() {
+    let f = fx();
+    let src = f.root.join("src");
+    put(&src.join("Foo_0_1_P.pak"), "1");
+    put(&src.join("Foo_0_2_P.pak"), "2");
+    let z = zip_of(&f, &src, "p.zip", &["Foo_0_1_P.pak", "Foo_0_2_P.pak"]);
+    crate::install::install(&f.p, "p.zip", &z, true).unwrap();
+    assert!(f.p.paks.join("~mods/Foo_0_1_P.pak").is_file() && f.p.paks.join("~mods/Foo_0_2_P.pak").is_file());
+}
+
+#[test]
+fn top_level_shared_folder_next_to_a_mod_is_installed() {
+    let f = fx();
+    let src = f.root.join("src");
+    put(&src.join("ModX/Scripts/main.lua"), "-- x");
+    put(&src.join("shared/lib2.lua"), "-- lib2");
+    let z = zip_of(&f, &src, "s.zip", &["ModX", "shared"]);
+    crate::install::install(&f.p, "s.zip", &z, true).unwrap();
+    assert!(f.p.mods.join("shared/lib2.lua").is_file() && f.p.mods.join("ModX/Scripts/main.lua").is_file());
+}
