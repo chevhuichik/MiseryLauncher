@@ -1055,7 +1055,7 @@ impl App {
         ui.add_space(14.0);
         let bk = arr(&sv, "backups");
         a.grp(ui, t("Копии сохранений", "Save backups"), bk.len());
-        ui.label(tx(t("Хранятся 20 последних. Восстановление заменяет папку SaveGames целиком: все миры станут как в копии.", "The 20 newest are kept. Restoring replaces the whole SaveGames folder: every world becomes as in the backup."), 13.0, DIM));
+        ui.label(tx(t("Хранятся 20 последних (копии, сделанные кнопкой вручную, не удаляются сами). Восстановление заменяет папку SaveGames целиком: все миры станут как в копии.", "The 20 newest are kept (backups made with the button are never removed automatically). Restoring replaces the whole SaveGames folder: every world becomes as in the backup."), 13.0, DIM));
         ui.add_space(4.0);
         if bk.is_empty() { ui.label(tx(t("Копий пока нет.", "No backups yet."), 15.0, DIM).italics()); }
         for x in bk {
@@ -1532,7 +1532,8 @@ impl App {
     fn overlays(&mut self, ctx: &egui::Context) {
         let screen = ctx.screen_rect();
         if let Some((m, at)) = &self.toast {
-            if at.elapsed() > Duration::from_millis(2600) { self.toast = None; } else {
+            let ttl = if m.starts_with(t("Ошибка", "Error")) { 9000 } else { 2600 }; // an error stays long enough to read
+            if at.elapsed() > Duration::from_millis(ttl) { self.toast = None; } else {
                 let m = m.clone();
                 let a = self.art.clone();
                 egui::Area::new(Id::new("toast")).order(egui::Order::Tooltip).anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)).interactable(false).show(ctx, |ui| {
@@ -1553,7 +1554,9 @@ impl App {
             let mut answer = None;
             let mut cancel = false;
             let has_c = self.ask_c.clone();
-            ctx.input(|i| { if i.key_pressed(Key::Escape) { if has_c.is_some() { cancel = true } else { answer = Some(false) } } if i.key_pressed(Key::Enter) { answer = Some(true); } });
+            // Enter must not confirm a delete by accident
+            let danger = self.ask.as_ref().map_or(false, |a| a.0.starts_with(t("Удалить", "Delete")));
+            ctx.input(|i| { if i.key_pressed(Key::Escape) { if has_c.is_some() { cancel = true } else { answer = Some(false) } } if i.key_pressed(Key::Enter) && !danger { answer = Some(true); } });
             egui::Area::new(Id::new("ask")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
                 let bg = ui.allocate_rect(screen, Sense::click());
                 ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(215));

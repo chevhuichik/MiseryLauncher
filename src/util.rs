@@ -89,7 +89,7 @@ pub fn py_float(v: &Value) -> R<f64> {
         Value::Number(n) => Ok(n.as_f64().unwrap_or(0.0)),
         Value::Bool(b) => Ok(*b as i32 as f64),
         Value::String(s) => s.trim().parse::<f64>().map_err(|_| crate::tr!("«{}» — не число", "'{}' is not a number", s)),
-        _ => Err("float() argument must be a string or a real number".into()),
+        _ => Err(crate::tr!("нужно число", "a number is required").into()),
     }
 }
 

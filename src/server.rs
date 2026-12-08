@@ -25,7 +25,7 @@ pub(crate) fn art_file(ctx: &Ctx, rel: &str) -> Option<Vec<u8>> {
 pub static UE4SS_BASE: Dir = include_dir!("$CARGO_MANIFEST_DIR/ue4ss_base");
 
 fn key_err(k: &str) -> String {
-    format!("'{}'", k)
+    tr!("нет поля «{}»", "missing field '{}'", k)
 }
 
 struct A<'a>(&'a Value);
@@ -34,7 +34,7 @@ impl A<'_> {
     fn v(&self, k: &str) -> R<&Value> {
         match self.0 {
             Value::Object(m) => m.get(k).ok_or_else(|| key_err(k)),
-            _ => Err("list indices must be integers or slices, not str".into()),
+            _ => Err(tr!("запрос должен быть объектом", "the request must be an object").into()),
         }
     }
     fn s(&self, k: &str) -> R<String> {
@@ -308,7 +308,7 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             let _ = crate::workshop::sync(ctx, p); // a failed copy must not block the game
             (ctx.hooks.launch)()?
         }
-        "/api/saves/backup" => backup_saves(p)?,
+        "/api/saves/backup" => { backup_saves(p)?; crate::builds::keep_newest_backup(p); }
         "/api/saves/restore" | "/api/world/import" if ctx.game_running() => return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into())),
         "/api/saves/restore" => crate::worlds::restore(p, &q.s("name")?)?,
         "/api/saves/delete" => crate::worlds::backup_delete(p, &q.s("name")?)?,
@@ -456,6 +456,9 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
             if ctx.game_running() {
                 return Err(Err409(tr!("Сначала закрой игру", "Close the game first").into()));
             }
+            if ctx.load_cfg().get("bisect").map(truthy).unwrap_or(false) {
+                return Err(Err409(tr!("Сначала закончи поиск сломанного мода", "Finish the broken mod search first").into()));
+            }
             set_vanilla(ctx, p, q.on("on")?)?;
         }
         "/api/ue4ss" => {
@@ -508,7 +511,9 @@ fn route(ctx: &Arc<Ctx>, p: &Paths, url: &str, a: &Value) -> Result<Option<Value
         }
         "/api/config/set" => {
             let name = q.s("name")?;
-            let vals = q.v("values")?.as_object().cloned().ok_or("'str' object has no attribute 'items'")?;
+            // UE rewrites GameUserSettings.ini when the game quits: a change made now would be lost
+            if name == "__game" && ctx.game_running() { return Err(Err409(tr!("Сначала закрой игру: настройки экрана применятся при следующем запуске", "Close the game first: display settings apply on the next start").into())); }
+            let vals = q.v("values")?.as_object().cloned().ok_or_else(|| tr!("values должен быть объектом", "values must be an object"))?;
             match ini_set(ctx, p, &name) {
                 Some(s) => write_ini_set(&s, &name, &vals)?,
                 None => write_config(p, &name, &vals)?,
