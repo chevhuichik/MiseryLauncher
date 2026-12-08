@@ -132,17 +132,19 @@ function Menu.Discover()
         local cfg = dir .. "/config.ini"
         local okD, d = pcall(function() return Lib and Lib.Describe(cfg) end)
         if not (okD and type(d) == "table") then d = nil end
+        local tr = d and d.tr and d.tr[Menu.Lang]                  -- the mod's own "; @tr" translations, if any
+        if tr then Lib.Localize(d, Menu.Lang) end
         local script = Exists(dir .. "/Scripts/main.lua")
         if (d or script) and not Menu.PROTECTED[name] then
             local text = "\n" .. (d and ReadFile(cfg) or "")
             local m = { name = name, dir = dir, path = d and cfg or nil, settings = d and d.settings or {}, script = script,
                 title = d and d.title or Menu.Pretty(name),
-                desc = text:match("\n[ \t\r\n]*;[ \t\r\n]*@desc[ \t\r\n]+([^\n]+)"), version = text:match("\n[ \t\r\n]*;[ \t\r\n]*@version[ \t\r\n]+([^\n]+)") }
+                desc = tr and tr.desc or text:match("\n[ \t\r\n]*;[ \t\r\n]*@desc[ \t\r\n]+([^\n]+)"), version = text:match("\n[ \t\r\n]*;[ \t\r\n]*@version[ \t\r\n]+([^\n]+)") }
             m.on = state[name] == true or Exists(dir .. "/enabled.txt")
             if Menu.startOn[name] == nil then Menu.startOn[name] = m.on end     -- what this game session started with
             m.changed = m.on ~= Menu.startOn[name]
             for k, h in text:gmatch("\n[ \t\r\n]*;[ \t\r\n]*@help[ \t\r\n]+([^ \t\r\n]+)[ \t\r\n]+([^\n]+)") do  -- hover text for each setting
-                for _, s in ipairs(m.settings) do if s.key == k then s.help = h end end
+                for _, s in ipairs(m.settings) do if s.key == k and not (tr and tr.help[k]) then s.help = h end end
             end
             m.hasDefaults = #m.settings > 0 and Exists(dir .. "/config.default.ini")
             list[#list + 1] = m

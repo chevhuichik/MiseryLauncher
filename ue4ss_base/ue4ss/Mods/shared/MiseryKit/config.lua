@@ -22,6 +22,27 @@ return function(Kit)
 
     -- patterns spell out the space characters: %s follows the C locale, and in some locales byte 0xA0 (the second
     -- half of Cyrillic "Р" in UTF-8) counts as a space, which cut Russian labels in half
+    -- A text can be a string or a table of translations, { ru = "...", en = "..." }. config.ini keeps one plain line
+    -- per text (Russian, else English, else any), so older readers see what they always saw; the other languages go
+    -- to "; @tr <lang> <what> ..." lines that only translation-aware readers use.
+    local function Plain(v)
+        if type(v) ~= "table" then return v end
+        if v.ru ~= nil then return v.ru end
+        if v.en ~= nil then return v.en end
+        local keys = {}
+        for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+        table.sort(keys)
+        return v[keys[1]]
+    end
+    C.Plain = Plain
+    local function Others(v, fn)
+        if type(v) ~= "table" then return end
+        local plain, langs = Plain(v), {}
+        for k in pairs(v) do if type(k) == "string" and k:match("^%a+$") then langs[#langs + 1] = k end end
+        table.sort(langs)
+        for _, l in ipairs(langs) do if v[l] ~= plain then fn(l, v[l]) end end
+    end
+
     local function Trim(s) return (s:gsub("^[ \t\r\n]+", ""):gsub("[ \t\r\n]+$", "")) end
     local function Lines(text)
         local out = {}
@@ -125,7 +146,7 @@ return function(Kit)
     function C.Describe(path)
         local text = ReadText(path)
         if not text then return nil end
-        local out = { settings = {}, help = {} }
+        local out = { settings = {}, help = {}, tr = {} }
         local pending, category
         for _, line in ipairs(Lines(text)) do
             local tag, rest = line:match("^[ \t\r\n]*;[ \t\r\n]*@(%w+)[ \t\r\n]*(.-)[ \t\r\n]*$")
@@ -137,6 +158,20 @@ return function(Kit)
             elseif tag == "help" then
                 local hk, ht = rest:match("^([%w_]+)[ \t\r\n]+(.+)$")
                 if hk then out.help[hk] = ht end
+            elseif tag == "tr" then
+                local l, what, more = rest:match("^(%a+)[ \t]+(%a+)[ \t]+(.+)$")
+                if l then
+                    local t = out.tr[l] or { label = {}, help = {}, category = {} }
+                    out.tr[l] = t
+                    if what == "title" or what == "desc" then t[what] = more
+                    elseif what == "label" or what == "help" then
+                        local key, text = more:match("^([%w_]+)[ \t]+(.+)$")
+                        if key then t[what][key] = text end
+                    elseif what == "category" then
+                        local n, name = more:match("^(%d+)[ \t]+(.+)$")
+                        if n then t.category[tonumber(n)] = name end
+                    end
+                end
             elseif tag == "category" then
                 local n, name = rest:match("^(%d+)[ \t\r\n]+(.+)$")
                 if n then category = { name = name, order = tonumber(n) } end
@@ -162,6 +197,20 @@ return function(Kit)
         end
         if #out.settings == 0 then return nil end
         return out
+    end
+
+    -- a Describe result in another language, where the file has "; @tr" lines for it: title, desc, labels, help,
+    -- categories. Missing translations keep the plain text. Changes d in place and returns it.
+    function C.Localize(d, lang)
+        local t = d and d.tr and d.tr[lang]
+        if not t then return d end
+        d.title, d.desc = t.title or d.title, t.desc or d.desc
+        for _, s in ipairs(d.settings) do
+            s.label = t.label[s.key] or s.label
+            s.help = t.help[s.key] or s.help
+            if s.categoryOrder and t.category[s.categoryOrder] then s.category = t.category[s.categoryOrder] end
+        end
+        return d
     end
 
     -- settings split by category, in order; the uncategorised ones first
@@ -213,6 +262,7 @@ return function(Kit)
                     local c = {}
                     for k, v in pairs(s) do c[k] = v end
                     c.category = s.category or cur
+                    if type(c.category) == "table" then c.categoryTr, c.category = c.category, Plain(c.category) end
                     if c.category then
                         if not order[c.category] then n = n + 1; order[c.category] = n end
                         c.categoryOrder = order[c.category]
@@ -234,12 +284,14 @@ return function(Kit)
     -- C.New{ dir, title, config, settings, description, version, author, onChange } -> settings object with :Poll()
     function C.New(o)
         local self = setmetatable({
-            dir = o.dir, path = o.dir .. "/config.ini", title = o.title, config = o.config,
+            dir = o.dir, path = o.dir .. "/config.ini", title = Plain(o.title), titleTr = o.title, config = o.config,
             settings = Flatten(o.settings or {}), onChange = o.onChange, info = o,
             nextRead = 0, seen = nil, lastText = nil, defaults = {},
         }, Obj)
         local declared = {}
         for _, s in ipairs(self.settings) do
+            s.labelTr, s.label = s.label, Plain(s.label)
+            s.helpTr, s.help = s.help, Plain(s.help)
             declared[s.key] = true
             if s.type == nil then
                 local t = type(self.config[s.key])
@@ -270,11 +322,23 @@ return function(Kit)
         values = values or {}
         local info, L = self.info, {}
         L[#L + 1] = "; @title " .. OneLine(self.title)
-        if info.description then L[#L + 1] = "; @desc " .. OneLine(info.description) end
+        if info.description then L[#L + 1] = "; @desc " .. OneLine(Plain(info.description)) end
         if info.version then L[#L + 1] = "; @version " .. OneLine(info.version) end
         if info.author then L[#L + 1] = "; @author " .. OneLine(info.author) end
         for _, s in ipairs(self.settings) do
             if s.help then L[#L + 1] = "; @help " .. s.key .. " " .. OneLine(s.help) end
+        end
+        local function Tr(lang, line) L[#L + 1] = "; @tr " .. lang .. " " .. line end
+        Others(self.titleTr, function(l, t) Tr(l, "title " .. OneLine(t)) end)
+        Others(info.description, function(l, t) Tr(l, "desc " .. OneLine(t)) end)
+        local catDone = {}
+        for _, s in ipairs(self.settings) do
+            Others(s.labelTr, function(l, t) Tr(l, "label " .. s.key .. " " .. OneLine(t)) end)
+            Others(s.helpTr, function(l, t) Tr(l, "help " .. s.key .. " " .. OneLine(t)) end)
+            if s.categoryTr and not catDone[s.categoryOrder] then
+                catDone[s.categoryOrder] = true
+                Others(s.categoryTr, function(l, t) Tr(l, "category " .. s.categoryOrder .. " " .. OneLine(t)) end)
+            end
         end
         L[#L + 1] = "; Settings of " .. OneLine(self.title) .. ". Change them in game (mods menu, F9) or in the launcher."
         local function Value(s)

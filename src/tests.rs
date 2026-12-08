@@ -297,7 +297,7 @@ fn config_lua_ini_json_and_annotated() {
     let t = fs::read_to_string(f.p.mods.join("N/settings.ini")).unwrap();
     assert_eq!(t, ann.replace("Glow = true", "Glow = false").replace("Strength = 3", "Strength = 7"));
     // MiseryKit 2 writes this (help lines, the category before every setting of a group, extras at the end)
-    let kit2 = "; @title Deep snow\n; @desc Snow that piles up\n; @version 1.2\n; @help Enabled Turns it off\n; Settings of Deep snow. Change them in game (МОДЫ menu) or in the launcher.\n; @bool Enabled\nEnabled=true\n; @category 1 Look\n; @number 0 100 5 Depth (cm)\nDepth=40\n; @category 1 Look\n; @icon /Game/UI/T_Snow Snow icon\nShowIcon=true\n; @category 2 Sound\n; @number 0 1 0.05 Громкость Р\nVolume=0.8\n; Not in the menu:\nLogFile=snow.log\n";
+    let kit2 = "; @title Deep snow\n; @desc Snow that piles up\n; @version 1.2\n; @help Enabled Turns it off\n; @tr ru title Глубокий снег\n; @tr ru label Depth Глубина\n; @tr ru category 1 Вид\n; Settings of Deep snow. Change them in game (МОДЫ menu) or in the launcher.\n; @bool Enabled\nEnabled=true\n; @category 1 Look\n; @number 0 100 5 Depth (cm)\nDepth=40\n; @category 1 Look\n; @icon /Game/UI/T_Snow Snow icon\nShowIcon=true\n; @category 2 Sound\n; @number 0 1 0.05 Громкость Р\nVolume=0.8\n; Not in the menu:\nLogFile=snow.log\n";
     cfg_mod(&f, "K", "config.ini", kit2);
     let r = read_config(&f.p, "K").unwrap();
     assert_eq!(r["title"], "Deep snow");

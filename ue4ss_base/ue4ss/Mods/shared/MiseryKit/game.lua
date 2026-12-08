@@ -87,6 +87,38 @@ return function(Kit)
     end
     function Kit.IsGuest() return Kit.PC() ~= nil and not Kit.IsHost() end
 
+    -- the player's language: "ru", "en", "de"... from MiseryMenu/lang.txt if the player set one, else the game's own.
+    -- Read at most every 5 s. Kit.Text(t) picks from { ru = "...", en = "..." }: this language, else English, else any.
+    local langAt, langVal = -math.huge, nil
+    function Kit.Lang()
+        local now = os.clock()
+        if langVal and now - langAt < 5 then return langVal end
+        langAt = now
+        local l
+        local f = io.open("ue4ss/Mods/MiseryMenu/lang.txt", "r")
+        if f then
+            local s = (f:read("*l") or ""):lower():gsub("[^a-z]", "")
+            f:close()
+            if s ~= "" then l = s end
+        end
+        if not l then
+            pcall(function()
+                local v = Kit.Static("/Script/Engine.Default__KismetInternationalizationLibrary"):GetCurrentLanguage()
+                v = type(v) == "string" and v or v:ToString()
+                l = v:lower():match("^%a+")
+            end)
+        end
+        langVal = l or langVal or "en"
+        return langVal
+    end
+    function Kit.Text(t)
+        if type(t) ~= "table" then return t end
+        local v = t[Kit.Lang()]
+        if v == nil then v = t.en end
+        if v == nil then v = Kit.Config.Plain(t) end
+        return v
+    end
+
     -- small math
     function Kit.Clamp(x, a, b) if x < a then return a elseif x > b then return b end return x end
     function Kit.Lerp(a, b, k) return a + (b - a) * Kit.Clamp(k, 0, 1) end

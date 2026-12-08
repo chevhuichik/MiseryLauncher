@@ -77,7 +77,7 @@ function Kit.Mod(name, opts)
         return Dummy(name)
     end
     local self = setmetatable({
-        name = name, title = opts.title or name, opts = opts,
+        name = name, title = Kit.Config and Kit.Config.Plain(opts.title) or opts.title or name, opts = opts,
         Dir = "ue4ss/Mods/" .. name,
         steps = {}, hooks = {}, queue = {}, worldFns = {}, playerFns = {}, settingFns = {},
         depth = 0, first = 1,
@@ -97,7 +97,7 @@ function Kit.Mod(name, opts)
     self.Settings = { Poll = function() end }
     if opts.config then
         local ok, s = pcall(Kit.Config.New, {
-            dir = self.Dir, title = self.title, config = opts.config, settings = opts.settings or {},
+            dir = self.Dir, title = opts.title or name, config = opts.config, settings = opts.settings or {},
             description = opts.description, version = opts.version, author = opts.author,
             onChange = function(k, new, old) self:Changed(k, new, old) end,
         })
