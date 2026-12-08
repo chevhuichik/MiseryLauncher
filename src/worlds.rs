@@ -180,13 +180,17 @@ fn backup_dir(p: &Paths, name: &str) -> R<PathBuf> {
     Ok(root.join(name))
 }
 
-pub fn backup_delete(p: &Paths, name: &str) -> R<()> { fs::remove_dir_all(backup_dir(p, name)?).map_err(e2s) }
+pub fn backup_delete(p: &Paths, name: &str) -> R<()> {
+    let d = backup_dir(p, name)?;
+    let _ = fs::remove_file(format!("{}.keep", d.display()));
+    fs::remove_dir_all(d).map_err(e2s)
+}
 
 /// SaveGames becomes exactly the chosen backup; a fresh backup of the current state is made first
 pub fn restore(p: &Paths, name: &str) -> R<()> {
     let src = backup_dir(p, name)?;
     let sv = saves_dir(p);
-    let parent = sv.parent().ok_or("no SaveGames")?;
+    let parent = sv.parent().ok_or_else(|| tr!("нет папки SaveGames", "no SaveGames folder"))?;
     // staged beside SaveGames first: backup_saves prunes old copies and may delete the one being restored
     let stage = parent.join("SaveGames.restore_tmp");
     let old = parent.join("SaveGames.restore_old");

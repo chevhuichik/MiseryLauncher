@@ -200,13 +200,22 @@ pub fn backup_saves(p: &Paths) -> R<()> {
         d = format!("{}_{}", base, i);
     }
     copytree(&sv, Path::new(&d)).map_err(e2s)?;
-    let mut all = list_names(&root);
+    // a backup the player made by hand has a `<name>.keep` file beside it: it never counts toward the 20
+    let mut all: Vec<String> = list_names(&root).into_iter().filter(|n| !n.ends_with(".keep") && !root.join(format!("{}.keep", n)).exists()).collect();
     all.sort();
     let n = all.len().saturating_sub(20); // keep the 20 newest backups
     for old in &all[..n] {
         let _ = fs::remove_dir_all(root.join(old));
     }
     Ok(())
+}
+
+/// mark the newest backup as made by hand: the automatic cleanup skips it
+pub fn keep_newest_backup(p: &Paths) {
+    let root = broot(p).join("_saves");
+    let mut all: Vec<String> = list_names(&root).into_iter().filter(|n| !n.ends_with(".keep")).collect();
+    all.sort();
+    if let Some(n) = all.last() { let _ = fs::write(root.join(format!("{}.keep", n)), ""); }
 }
 
 pub fn build_switch(ctx: &Ctx, p: &Paths, name: &str) -> R<()> {
