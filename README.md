@@ -56,9 +56,6 @@ MISERY Launcher keeps UE4SS Lua mods and pak mods in one place. It installs them
 
 If UE4SS is missing, the launcher installs it and leaves existing files alone. It checks GitHub for a newer version on start; you can turn that off in **Settings → Launcher**, where you also pick the language (English or Russian) and the key for the in-game mod menu.
 
-> [!NOTE]
-> The launcher is a native window (OpenGL): no browser or WebView2 needed.
-
 Settings, profiles and builds are stored in `%APPDATA%\MiseryLauncher\settings.json`.
 
 <h2><img src="docs/art/sec-building-from-source.png" alt="Building from source" width="100%"></h2>
