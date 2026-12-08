@@ -296,6 +296,20 @@ fn config_lua_ini_json_and_annotated() {
     write_config(&f.p, "N", &vals(json!({"Glow": false, "Strength": "7"}))).unwrap();
     let t = fs::read_to_string(f.p.mods.join("N/settings.ini")).unwrap();
     assert_eq!(t, ann.replace("Glow = true", "Glow = false").replace("Strength = 3", "Strength = 7"));
+    // MiseryKit 2 writes this (help lines, the category before every setting of a group, extras at the end)
+    let kit2 = "; @title Deep snow\n; @desc Snow that piles up\n; @version 1.2\n; @help Enabled Turns it off\n; Settings of Deep snow. Change them in game (МОДЫ menu) or in the launcher.\n; @bool Enabled\nEnabled=true\n; @category 1 Look\n; @number 0 100 5 Depth (cm)\nDepth=40\n; @category 1 Look\n; @icon /Game/UI/T_Snow Snow icon\nShowIcon=true\n; @category 2 Sound\n; @number 0 1 0.05 Громкость Р\nVolume=0.8\n; Not in the menu:\nLogFile=snow.log\n";
+    cfg_mod(&f, "K", "config.ini", kit2);
+    let r = read_config(&f.p, "K").unwrap();
+    assert_eq!(r["title"], "Deep snow");
+    let fl = r["fields"].as_array().unwrap();
+    let by = |k: &str| fl.iter().find(|x| x["key"] == k).cloned().unwrap_or(Value::Null);
+    assert_eq!((by("Enabled")["type"].as_str(), by("Enabled")["label"].as_str()), (Some("bool"), Some("Enabled")));
+    assert_eq!((by("Depth")["type"].as_str(), by("Depth")["cat"].as_str(), by("Depth")["max"].as_f64()), (Some("number"), Some("Look"), Some(100.0)));
+    assert_eq!(by("ShowIcon")["cat"].as_str(), Some("Look"));
+    assert_eq!((by("Volume")["cat"].as_str(), by("Volume")["label"].as_str()), (Some("Sound"), Some("Громкость Р")));
+    write_config(&f.p, "K", &vals(json!({"Depth": "60", "Volume": "0.5"}))).unwrap();
+    let t = fs::read_to_string(f.p.mods.join("K/config.ini")).unwrap();
+    assert_eq!(t, kit2.replace("Depth=40", "Depth=60").replace("Volume=0.8", "Volume=0.5"));
     // no config at all
     assert_eq!(read_config(&f.p, "ModB").unwrap()["file"], Value::Null);
 }
