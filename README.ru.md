@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/chevhuichik/MiseryLauncher/total?style=flat-square&color=3a3a3a&label=загрузки)](../../releases)
 [![License](https://img.shields.io/github/license/chevhuichik/MiseryLauncher?style=flat-square&color=3a3a3a&label=лицензия)](LICENSE)
 
-**[Скачать MiseryLauncher.exe](../../releases/latest/download/MiseryLauncher.exe)** · [Изменения](../../releases) · [Discord](https://discord.gg/XB27nrbFeJ) · [English](README.md)
+**[Скачать MiseryLauncher](../../releases/latest/download/MiseryLauncher.exe)** · [Изменения](../../releases) · [Discord](https://discord.gg/XB27nrbFeJ) · [English](README.md)
 
 <br>
 
