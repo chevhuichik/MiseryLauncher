@@ -36,6 +36,8 @@ local function T(key, ...)
     return select("#", ...) > 0 and string.format(s, ...) or s
 end
 Menu.T = T
+-- our entry button in either language: the language can change while an old button is still on screen
+function Menu.IsOurButton(text) return text == TEXT.ru.button or text == TEXT.en.button end
 
 -- ---------------------------------------------------------------- files (no engine calls except the folder list)
 local function ReadFile(path)
@@ -1007,7 +1009,7 @@ end
 local function HasOurs(panel)
     for i = 0, panel:GetChildrenCount() - 1 do
         local found = false
-        pcall(function() found = panel:GetChildAt(i).ButtonText:ToString() == T("button") end)
+        pcall(function() found = Menu.IsOurButton(panel:GetChildAt(i).ButtonText:ToString()) end)
         if found then return true end
     end
     return false
@@ -1116,7 +1118,7 @@ function Menu.Start(mod, opts)
         if S.actions[name] then S.queue[#S.queue + 1] = name
         else                                                 -- our two entry buttons; the hook must never throw (10 errors = off)
             local ok, text = pcall(function() return w.ButtonText:ToString() end)
-            if ok and text == T("button") then S.queue[#S.queue + 1] = OPEN end
+            if ok and Menu.IsOurButton(text) then S.queue[#S.queue + 1] = OPEN end
         end
     end)
     M:Hook(MAIN_CONSTRUCT, function(ctx) InjectMain(ctx:get()) end)
