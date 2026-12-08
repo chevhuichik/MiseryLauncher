@@ -1,10 +1,6 @@
 <div align="center">
 
-<img src="docs/icon.png" alt="" width="96">
-
-# MISERY Launcher
-
-A mod manager and launcher for MISERY.
+<h1><img src="docs/art/header-en.png" alt="MISERY Launcher" width="100%"></h1>
 
 [![Release](https://img.shields.io/github/v/release/chevhuichik/MiseryLauncher?style=flat-square&color=3a3a3a&label=release)](../../releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/chevhuichik/MiseryLauncher/total?style=flat-square&color=3a3a3a)](../../releases)
@@ -22,7 +18,8 @@ A mod manager and launcher for MISERY.
 
 MISERY Launcher keeps UE4SS Lua mods and pak mods in one place. It installs them, switches them on and off, edits their settings, keeps whole mod sets apart, and tells you which mod broke the game when something goes wrong. It is a single portable `.exe` for Windows 10 and 11.
 
-## Mods
+<h2><img src="docs/art/sec-mods.png" alt="Mods" width="100%"></h2>
+
 
 - **Steam Workshop sync.** Subscriptions are copied into the game when the launcher starts and before the game starts. New mods are switched on, unsubscribed ones removed, and your `config.ini` files are never overwritten. You get a notice when a mod you use is updated.
 - **One list for everything.** Lua mods (`mods.txt`, `enabled.txt`) and paks (`Paks`, `~mods`, `LogicMods`) sit side by side with switches and load order. Each mod shows where it came from.
@@ -30,14 +27,16 @@ MISERY Launcher keeps UE4SS Lua mods and pak mods in one place. It installs them
 - **Install and undo.** Drop a `.zip`, `.7z` or `.pak` on the window. Replaced files are kept, and deleted mods go to a trash folder.
 - **Settings editor.** Any mod config (ini, Lua `Key = value`, flat json), plus selected keys of `GameUserSettings.ini`, `Engine.ini` and `UE4SS-settings.ini`. Hover a setting to see what it does.
 
-## Builds and sharing
+<h2><img src="docs/art/sec-builds-and-sharing.png" alt="Builds and sharing" width="100%"></h2>
+
 
 - **Builds** are separate mod sets. Saves are backed up before a switch, and a failed switch is rolled back. A mod from a stored build can be copied into the current one.
 - **Profiles** remember which mods are on and their settings.
 - **Share codes** pack your mods and settings into one line of text for a friend's PC. They never switch off the libraries other mods need.
 - **Clean game** turns every mod off by renaming files and deletes nothing.
 
-## Diagnostics
+<h2><img src="docs/art/sec-diagnostics.png" alt="Diagnostics" width="100%"></h2>
+
 
 - Crash reports are grouped by call stack, with the likely cause.
 - The run history lists every game start and how it ended.
@@ -48,7 +47,8 @@ MISERY Launcher keeps UE4SS Lua mods and pak mods in one place. It installs them
   <img src="docs/screenshots/launcher-settings.png" alt="Launcher settings" width="49%">
 </p>
 
-## Installation
+<h2><img src="docs/art/sec-installation.png" alt="Installation" width="100%"></h2>
+
 
 1. Download `MiseryLauncher.exe` from [Releases](../../releases/latest).
 2. Run it. There is no installer.
@@ -61,7 +61,8 @@ If UE4SS is missing, the launcher installs it and leaves existing files alone. I
 
 Settings, profiles and builds are stored in `%APPDATA%\MiseryLauncher\settings.json`.
 
-## Building from source
+<h2><img src="docs/art/sec-building-from-source.png" alt="Building from source" width="100%"></h2>
+
 
 Requires Rust (stable, MSVC toolchain) on Windows.
 
@@ -85,7 +86,8 @@ The interface uses textures from MISERY (`web/img/`) and two fonts, Capture it a
 
 </details>
 
-## Community
+<h2><img src="docs/art/sec-community.png" alt="Community" width="100%"></h2>
+
 
 Questions, bug reports and mod talk are on [Discord](https://discord.gg/XB27nrbFeJ).
 
